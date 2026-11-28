@@ -4,6 +4,7 @@ import {
   HostListener,
   OnDestroy,
   OnInit,
+  computed,
   inject,
   signal,
 } from '@angular/core';
@@ -20,6 +21,7 @@ import {
 } from '../core/cardholder';
 import { groupCardNumber } from '../core/cards';
 import { DISPUTE_REASONS } from '../core/disputes';
+import { formatExpiry, normaliseExpiryInput, parseExpiry } from '../core/expiry';
 import { formatCents } from '../core/money';
 import { messageOf } from '../core/problem';
 import {
@@ -122,13 +124,19 @@ import { CopyButton } from '../ui/copy-button';
                     id="card-exp"
                     type="text"
                     class="mono"
+                    inputmode="numeric"
                     [value]="inputExpiry()"
-                    (input)="inputExpiry.set($any($event.target).value)"
-                    placeholder="12/28"
+                    (input)="onExpiryInput($event)"
+                    placeholder="12/30"
                     autocomplete="cc-exp"
                     maxlength="5"
                     required
+                    [attr.aria-invalid]="expiryInvalid() ? 'true' : null"
+                    [attr.aria-describedby]="expiryInvalid() ? 'card-exp-error' : null"
                   />
+                  @if (expiryInvalid()) {
+                    <p id="card-exp-error" class="error-msg small msg-gap">Enter the expiry as MM/YY, for example 12/30.</p>
+                  }
                 </div>
                 <div class="field">
                   <label for="card-cvv">Security code</label>
@@ -136,6 +144,7 @@ import { CopyButton } from '../ui/copy-button';
                     id="card-cvv"
                     type="password"
                     class="mono"
+                    inputmode="numeric"
                     [value]="inputCvv()"
                     (input)="inputCvv.set($any($event.target).value)"
                     placeholder="123"
@@ -201,6 +210,11 @@ import { CopyButton } from '../ui/copy-button';
 
             @if (loadingTestCards()) {
               <p class="muted small">Loading test cards…</p>
+            } @else if (testCardsError()) {
+              <div class="inline-error" role="alert">
+                <p class="error-msg small">{{ testCardsError() }}</p>
+                <button type="button" class="btn btn-secondary btn-sm" (click)="loadTestCards()">Retry</button>
+              </div>
             } @else {
               <div class="quick-cards-list">
                 @for (tc of testCards(); track tc.number) {
@@ -248,8 +262,10 @@ import { CopyButton } from '../ui/copy-button';
               <div class="detail-cell">
                 <span class="faint small">Expiry</span>
                 <div class="detail-row">
-                  <span class="mono num copyable-val">{{ formatExpiry(issued.expiry) }}</span>
-                  <app-copy-button [textToCopy]="formatExpiry(issued.expiry)" fieldName="expiry" />
+                  <span class="mono num copyable-val">{{ issuedExpiry() || '–' }}</span>
+                  @if (issuedExpiry()) {
+                    <app-copy-button [textToCopy]="issuedExpiry()" fieldName="expiry" />
+                  }
                 </div>
               </div>
 
@@ -273,8 +289,10 @@ import { CopyButton } from '../ui/copy-button';
                   <input
                     type="password"
                     class="mono activate-input"
+                    inputmode="numeric"
                     maxlength="4"
                     placeholder="CVV"
+                    aria-label="Security code of the new card"
                     [value]="activateCvv()"
                     (input)="activateCvv.set($any($event.target).value)"
                   />
@@ -288,7 +306,7 @@ import { CopyButton } from '../ui/copy-button';
                   </button>
                 </div>
                 @if (activationError()) {
-                  <p class="error-msg small">{{ activationError() }}</p>
+                  <p class="error-msg small" role="alert">{{ activationError() }}</p>
                 }
               </div>
             }
@@ -312,6 +330,10 @@ import { CopyButton } from '../ui/copy-button';
               <h2 id="heading-confirmations" class="card-title">Pending step-up confirmations</h2>
               <span class="badge" title="Auto-refreshes every 3 seconds">Live 3s</span>
             </div>
+
+            @if (authActionError()) {
+              <p class="error-msg small msg-gap" role="alert">{{ authActionError() }}</p>
+            }
 
             <div class="auths-list">
               @for (auth of authentications(); track auth.id) {
@@ -353,9 +375,27 @@ import { CopyButton } from '../ui/copy-button';
           </section>
         }
 
+        @if (authPollError()) {
+          <div class="card-subtle poll-error" role="status">
+            <p class="small error-msg">
+              <strong>Can't check for payments to confirm right now.</strong>
+              {{ authPollError() }} Trying again every few seconds.
+            </p>
+          </div>
+        }
+
         @if (loadingCard() && !card()) {
           <div class="card" role="status">
             <p class="muted">Loading cardholder details…</p>
+          </div>
+        } @else if (cardLoadError() && !card()) {
+          <div class="card" role="alert">
+            <h2 class="card-title">Your card couldn't be loaded</h2>
+            <p class="error-msg msg-gap">{{ cardLoadError() }}</p>
+            <div class="shared-card-actions">
+              <button type="button" class="btn btn-sm" (click)="retryLoadCard()">Try again</button>
+              <button type="button" class="btn btn-secondary btn-sm" (click)="signOut()">Sign out</button>
+            </div>
           </div>
         } @else if (card(); as c) {
           <div class="dashboard-grid">
@@ -382,7 +422,7 @@ import { CopyButton } from '../ui/copy-button';
                   <div class="card-visual-bottom">
                     <div>
                       <span class="faint small exp-label">Expires</span>
-                      <span class="mono num exp-val">{{ c.expiry }}</span>
+                      <span class="mono num exp-val">{{ cardExpiry(c.expiry) }}</span>
                     </div>
                     <span
                       class="badge"
@@ -469,6 +509,10 @@ import { CopyButton } from '../ui/copy-button';
                       Report lost or stolen
                     </button>
                   </div>
+
+                  @if (cardActionError()) {
+                    <p class="error-msg small msg-gap" role="alert">{{ cardActionError() }}</p>
+                  }
 
                   @if (showReportLostPrompt()) {
                     <div class="report-lost-dialog card-subtle" role="region" aria-label="Report card dialog">
@@ -567,10 +611,10 @@ import { CopyButton } from '../ui/copy-button';
                   </fieldset>
 
                   @if (controlsError()) {
-                    <p class="error-msg small">{{ controlsError() }}</p>
+                    <p class="error-msg small" role="alert">{{ controlsError() }}</p>
                   }
                   @if (controlsSuccess()) {
-                    <p class="success-msg small">{{ controlsSuccess() }}</p>
+                    <p class="success-msg small" role="status">{{ controlsSuccess() }}</p>
                   }
 
                   <button
@@ -601,8 +645,16 @@ import { CopyButton } from '../ui/copy-button';
                 </button>
               </div>
 
+              @if (txError()) {
+                <div class="inline-error" role="alert">
+                  <p class="error-msg small">Transactions couldn't be refreshed: {{ txError() }}</p>
+                </div>
+              }
+
               @if (transactions().length === 0) {
-                <p class="muted small">No transactions recorded on this card yet.</p>
+                @if (!txError()) {
+                  <p class="muted small">No transactions recorded on this card yet.</p>
+                }
               } @else {
                 <div class="transactions-list">
                   @for (tx of transactions(); track tx.reference) {
@@ -687,7 +739,7 @@ import { CopyButton } from '../ui/copy-button';
                             </button>
                           </div>
                           @if (disputeError()) {
-                            <p class="error-msg small">{{ disputeError() }}</p>
+                            <p class="error-msg small" role="alert">{{ disputeError() }}</p>
                           }
                         </div>
                       }
@@ -744,8 +796,8 @@ import { CopyButton } from '../ui/copy-button';
     .auth-prompt { margin: 0 0 2px; font-size: 0.9375rem; color: var(--ink); }
     .otp-highlight { font-size: 1.1rem; letter-spacing: 0.05em; color: var(--accent); }
     .auth-actions { display: flex; align-items: center; gap: 8px; }
-    .btn-approve { background-color: var(--status-approved); color: #fff; }
-    .btn-approve:hover:not(:disabled) { background-color: #166534; color: #fff; }
+    .btn-approve { background-color: var(--status-approved); color: var(--on-accent); }
+    .btn-approve:hover:not(:disabled) { background-color: var(--status-approved); color: var(--on-accent); opacity: 0.9; }
     .dashboard-grid { display: grid; grid-template-columns: 1fr; gap: 24px; }
     @media (min-width: 960px) { .dashboard-grid { grid-template-columns: 380px 1fr; } }
     .card-column { display: flex; flex-direction: column; gap: 20px; }
@@ -793,6 +845,8 @@ import { CopyButton } from '../ui/copy-button';
     .dispute-success-banner { color: var(--status-approved); font-weight: 500; margin-top: 4px; }
     .error-msg { color: var(--status-declined); font-weight: 500; margin: 0; }
     .success-msg { color: var(--status-approved); font-weight: 500; margin: 0; }
+    .msg-gap { margin: 8px 0; }
+    .poll-error { margin-bottom: 16px; padding: 10px 12px; }
   `,
 })
 export class Card implements OnInit, OnDestroy {
@@ -813,6 +867,7 @@ export class Card implements OnInit, OnDestroy {
   // Quick fill test cards
   protected readonly testCards = signal<TestCard[]>([]);
   protected readonly loadingTestCards = signal<boolean>(false);
+  protected readonly testCardsError = signal<string>('');
 
   // Authenticated state
   protected readonly card = signal<CardholderCard | null>(null);
@@ -823,6 +878,21 @@ export class Card implements OnInit, OnDestroy {
   protected readonly loadingTx = signal<boolean>(false);
   protected readonly freezing = signal<boolean>(false);
   protected readonly sharedCardNotice = signal<boolean>(false);
+
+  // Errors from requests, each shown where it happened
+  protected readonly cardLoadError = signal<string>('');
+  protected readonly txError = signal<string>('');
+  protected readonly cardActionError = signal<string>('');
+  protected readonly authPollError = signal<string>('');
+  protected readonly authActionError = signal<string>('');
+
+  /** A newly issued card's expiry: Kestrel Bank answers with YYMM (as in ISO 8583 field 14). */
+  protected readonly issuedExpiry = computed(() => formatExpiry(this.newlyIssuedCard()?.expiry, 'YYMM'));
+
+  /** The sign-in expiry, once fully typed, isn't a valid MM/YY. */
+  protected readonly expiryInvalid = computed(
+    () => this.inputExpiry().length === 5 && parseExpiry(this.inputExpiry(), 'MM/YY') === null,
+  );
 
   // Newly issued card details
   protected readonly newlyIssuedCard = signal<IssuedCardDetails | null>(null);
@@ -889,9 +959,16 @@ export class Card implements OnInit, OnDestroy {
     this.inputNumber.set(groupCardNumber(clean));
   }
 
+  protected onExpiryInput(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const tidy = normaliseExpiryInput(input.value);
+    input.value = tidy;
+    this.inputExpiry.set(tidy);
+  }
+
   protected canSubmitSignIn(): boolean {
     const num = this.inputNumber().replace(/\s+/g, '');
-    return num.length >= 12 && this.inputExpiry().length >= 4 && this.inputCvv().length >= 3;
+    return num.length >= 12 && parseExpiry(this.inputExpiry(), 'MM/YY') !== null && this.inputCvv().length >= 3;
   }
 
   protected async signIn(event: Event): Promise<void> {
@@ -926,16 +1003,26 @@ export class Card implements OnInit, OnDestroy {
     this.transactions.set([]);
     this.newlyIssuedCard.set(null);
     this.sharedCardNotice.set(false);
+    this.clearRequestErrors();
     void this.loadTestCards();
+  }
+
+  private clearRequestErrors(): void {
+    this.cardLoadError.set('');
+    this.txError.set('');
+    this.cardActionError.set('');
+    this.authPollError.set('');
+    this.authActionError.set('');
   }
 
   protected async loadTestCards(): Promise<void> {
     this.loadingTestCards.set(true);
+    this.testCardsError.set('');
     try {
       const cards = await this.generalApi.getTestCards();
       this.testCards.set(cards);
-    } catch {
-      // Ignore background errors
+    } catch (err: unknown) {
+      this.testCardsError.set(`Test cards couldn't be loaded. ${messageOf(err)}`);
     } finally {
       this.loadingTestCards.set(false);
     }
@@ -943,7 +1030,7 @@ export class Card implements OnInit, OnDestroy {
 
   protected fillTestCard(tc: TestCard): void {
     this.inputNumber.set(groupCardNumber(tc.number));
-    this.inputExpiry.set(tc.expiry);
+    this.inputExpiry.set(formatExpiry(tc.expiry, 'MM/YY'));
     this.inputCvv.set(tc.cvv2);
     this.signInError.set('');
   }
@@ -971,8 +1058,13 @@ export class Card implements OnInit, OnDestroy {
     this.needsActivation.set(false);
   }
 
+  protected retryLoadCard(): void {
+    void this.loadCardholderData();
+  }
+
   private async loadCardholderData(): Promise<void> {
     this.loadingCard.set(true);
+    this.cardLoadError.set('');
     try {
       const [c, txs, ctrls] = await Promise.all([
         this.api.getCard(),
@@ -983,10 +1075,16 @@ export class Card implements OnInit, OnDestroy {
       this.transactions.set(txs);
       this.controls.set(ctrls);
       this.syncControlsState(ctrls);
+      this.txError.set('');
       await this.fetchAuthentications();
     } catch (err: unknown) {
       if (!this.api.isAuthenticated()) {
         this.signOut();
+        this.signInError.set('Your session has ended. Sign in again.');
+      } else if (this.card()) {
+        this.cardActionError.set(`Your card details couldn't be refreshed. ${messageOf(err)}`);
+      } else {
+        this.cardLoadError.set(messageOf(err));
       }
     } finally {
       this.loadingCard.set(false);
@@ -1013,9 +1111,13 @@ export class Card implements OnInit, OnDestroy {
     try {
       const auths = await this.api.getAuthentications();
       this.authentications.set(auths);
+      this.authPollError.set('');
     } catch (err: unknown) {
       if (!this.api.isAuthenticated()) {
         this.signOut();
+        this.signInError.set('Your session has ended. Sign in again.');
+      } else {
+        this.authPollError.set(messageOf(err));
       }
     }
   }
@@ -1041,6 +1143,7 @@ export class Card implements OnInit, OnDestroy {
 
   protected async confirmAuth(id: string, approve: boolean): Promise<void> {
     this.processingAuthId.set(id);
+    this.authActionError.set('');
     try {
       await this.api.approveAuthentication(id, approve);
       await Promise.all([
@@ -1049,7 +1152,9 @@ export class Card implements OnInit, OnDestroy {
         this.loadTransactions(),
       ]);
     } catch (err: unknown) {
-      // Handled
+      this.authActionError.set(
+        `The payment couldn't be ${approve ? 'approved' : 'declined'}. ${messageOf(err)}`,
+      );
     } finally {
       this.processingAuthId.set(null);
     }
@@ -1060,9 +1165,7 @@ export class Card implements OnInit, OnDestroy {
       const c = await this.api.getCard();
       this.card.set(c);
     } catch (err: unknown) {
-      if (isSharedCardProblem(err)) {
-        this.sharedCardNotice.set(true);
-      }
+      this.showCardActionError(err, "Your card couldn't be refreshed.");
     }
   }
 
@@ -1071,8 +1174,9 @@ export class Card implements OnInit, OnDestroy {
     try {
       const txs = await this.api.getTransactions();
       this.transactions.set(txs);
-    } catch {
-      // Ignored
+      this.txError.set('');
+    } catch (err: unknown) {
+      this.txError.set(messageOf(err));
     } finally {
       this.loadingTx.set(false);
     }
@@ -1081,13 +1185,12 @@ export class Card implements OnInit, OnDestroy {
   protected async freezeCard(): Promise<void> {
     this.freezing.set(true);
     this.sharedCardNotice.set(false);
+    this.cardActionError.set('');
     try {
       const updated = await this.api.freezeCard();
       this.card.set(updated);
     } catch (err: unknown) {
-      if (isSharedCardProblem(err)) {
-        this.sharedCardNotice.set(true);
-      }
+      this.showCardActionError(err, "Your card couldn't be frozen.");
     } finally {
       this.freezing.set(false);
     }
@@ -1096,13 +1199,12 @@ export class Card implements OnInit, OnDestroy {
   protected async unfreezeCard(): Promise<void> {
     this.freezing.set(true);
     this.sharedCardNotice.set(false);
+    this.cardActionError.set('');
     try {
       const updated = await this.api.unfreezeCard();
       this.card.set(updated);
     } catch (err: unknown) {
-      if (isSharedCardProblem(err)) {
-        this.sharedCardNotice.set(true);
-      }
+      this.showCardActionError(err, "Your card couldn't be unfrozen.");
     } finally {
       this.freezing.set(false);
     }
@@ -1111,6 +1213,7 @@ export class Card implements OnInit, OnDestroy {
   protected async confirmReportLost(stolen: boolean): Promise<void> {
     this.reportingLost.set(true);
     this.sharedCardNotice.set(false);
+    this.cardActionError.set('');
     try {
       const res = await this.api.reportLost(stolen);
       this.showReportLostPrompt.set(false);
@@ -1121,9 +1224,7 @@ export class Card implements OnInit, OnDestroy {
       await this.loadCardholderData();
     } catch (err: unknown) {
       this.showReportLostPrompt.set(false);
-      if (isSharedCardProblem(err)) {
-        this.sharedCardNotice.set(true);
-      }
+      this.showCardActionError(err, `Your card couldn't be reported ${stolen ? 'stolen' : 'lost'}.`);
     } finally {
       this.reportingLost.set(false);
     }
@@ -1140,6 +1241,15 @@ export class Card implements OnInit, OnDestroy {
       this.activationError.set(messageOf(err));
     } finally {
       this.activating.set(false);
+    }
+  }
+
+  /** A shared test card gets its own notice (with a way out); anything else is said next to the card actions. */
+  private showCardActionError(err: unknown, what: string): void {
+    if (isSharedCardProblem(err)) {
+      this.sharedCardNotice.set(true);
+    } else {
+      this.cardActionError.set(`${what} ${messageOf(err)}`);
     }
   }
 
@@ -1258,12 +1368,8 @@ export class Card implements OnInit, OnDestroy {
     }
   }
 
-  protected formatExpiry(raw: string | null | undefined): string {
-    if (!raw) return '';
-    if (raw.length === 4 && !raw.includes('/')) {
-      // YYMM -> MM/YY or keep
-      return `${raw.substring(2, 4)}/${raw.substring(0, 2)}`;
-    }
-    return raw;
+  /** The card view gives its expiry as MM/YY. */
+  protected cardExpiry(raw: string | null | undefined): string {
+    return formatExpiry(raw, 'MM/YY') || '–';
   }
 }

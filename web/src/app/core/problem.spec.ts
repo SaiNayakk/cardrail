@@ -36,6 +36,14 @@ describe('problem', () => {
     expect(messageOf(new HttpErrorResponse({ status: 500 }))).toContain('never charged twice');
   });
 
+  it('never shows the raw HTTP error for a refusal without a problem body', () => {
+    expect(messageOf(new HttpErrorResponse({ status: 401, url: '/api/x' }))).toBe('Your session has ended. Sign in again.');
+    expect(messageOf(new HttpErrorResponse({ status: 403, url: '/api/x' }))).toBe("That isn't allowed.");
+    const bare = messageOf(new HttpErrorResponse({ status: 400, url: '/api/x', statusText: 'Bad Request' }));
+    expect(bare).toBe('The request was turned down. Check the details and try again.');
+    expect(bare).not.toContain('/api/x');
+  });
+
   it('handles standard Error instances and unknown objects', () => {
     expect(messageOf(new Error('Connection timed out'))).toBe('Connection timed out');
     expect(messageOf('unexpected string')).toBe('An unexpected error occurred. Please try again.');

@@ -22,6 +22,12 @@ export function messageOf(error: unknown): string {
     if (error.status === 0) {
       return 'Cannot reach the server. Check your connection and try again.';
     }
+    if (error.status === 401) {
+      return 'Your session has ended. Sign in again.';
+    }
+    if (error.status === 403) {
+      return "That isn't allowed.";
+    }
     if (error.status === 404) {
       return 'Requested resource not found.';
     }
@@ -31,6 +37,7 @@ export function messageOf(error: unknown): string {
     if (error.status >= 500) {
       return 'Something went wrong on our side. Try again: the same order is never charged twice.';
     }
+    return 'The request was turned down. Check the details and try again.';
   }
   if (error instanceof Error && error.message) {
     return error.message;
