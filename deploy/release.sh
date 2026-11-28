@@ -26,7 +26,7 @@ import json, sys
 s = json.load(sys.stdin)
 up = all(r["status"] == "up" for r in s["regions"])
 print("witness:", s["overall"], [(r["id"], r["status"]) for r in s["regions"]])
-sys.exit(0 if s["overall"] == "ok" and up else "not deploying while a Sprout region is down or held by the other")'
+sys.exit(0 if s["overall"] == "up" and up else "not deploying while a Sprout region is down or held by the other")'
 phone_free=$(ssh -o ConnectTimeout=15 "$PHONE" "free -m | awk 'NR==2 {print \$7}'")
 # the phone keeps 1.2 GB available; a first deploy must also leave room for cardrail's 400 MB
 need=1250; ssh "$PHONE" 'test -f ~/cardrail/cardrail-host.jar' || need=1650
