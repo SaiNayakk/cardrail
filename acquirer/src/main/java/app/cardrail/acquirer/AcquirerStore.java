@@ -10,17 +10,19 @@ import java.util.UUID;
 @Repository
 public class AcquirerStore {
 
-    public record Merchant(UUID id, String mid, String name, String mcc, String city, String country, int mdrBps, String status) {}
+    public record Merchant(UUID id, String mid, String name, String mcc, String city, String country, String currency,
+                           int mdrBps, String status) {}
 
     public record Authorisation(UUID id, UUID merchantId, String tid, String rrn, String stan, String transmitted, String kind,
-                                String originalRrn, long amountCents, long capturedCents, String responseCode, String authCode,
-                                String status, String scheme) {}
+                                String originalRrn, long amountCents, String currency, long capturedCents,
+                                Long billingAmountCents, String billingCurrency, String conversionRate,
+                                String responseCode, String authCode, String status, String scheme) {}
 
     public record Reversal(long id, String rrn, String reason, long remainingCents, int attempts) {}
 
     private static final String AUTHORISATION = """
-            select id, merchant_id, tid, rrn, stan, transmitted, kind, original_rrn, amount_cents, captured_cents,
-                   response_code, auth_code, status, scheme
+            select id, merchant_id, tid, rrn, stan, transmitted, kind, original_rrn, amount_cents, currency, captured_cents,
+                   billing_amount_cents, billing_currency, conversion_rate, response_code, auth_code, status, scheme
             from authorisations""";
 
     private final JdbcClient jdbc;
@@ -29,13 +31,17 @@ public class AcquirerStore {
         this.jdbc = jdbc;
     }
 
-    public Merchant createMerchant(String name, String mcc, String city, String country, int mdrBps) {
+    public Merchant createMerchant(String name, String mcc, String city, String country, String currency, int mdrBps) {
         UUID id = UUID.randomUUID();
         long n = jdbc.sql("select nextval('mid_seq')").query(Long.class).single();
         String mid = "RPA" + String.format("%012d", n);
-        jdbc.sql("insert into merchants (id, mid, name, mcc, city, country, mdr_bps) values (?, ?, ?, ?, ?, ?, ?)")
-                .params(id, mid, name, mcc, city, country, mdrBps).update();
+        jdbc.sql("insert into merchants (id, mid, name, mcc, city, country, currency, mdr_bps) values (?, ?, ?, ?, ?, ?, ?, ?)")
+                .params(id, mid, name, mcc, city, country, currency, mdrBps).update();
         return merchant(mid).orElseThrow();
+    }
+
+    public Merchant createMerchant(String name, String mcc, String city, String country, int mdrBps) {
+        return createMerchant(name, mcc, city, country, "USD", mdrBps);
     }
 
     public String createTerminal(UUID merchantId, String kind) {
@@ -46,12 +52,12 @@ public class AcquirerStore {
     }
 
     public Optional<Merchant> merchant(String mid) {
-        return jdbc.sql("select id, mid, name, mcc, city, country, mdr_bps, status from merchants where mid = ?")
+        return jdbc.sql("select id, mid, name, mcc, city, country, currency, mdr_bps, status from merchants where mid = ?")
                 .param(mid).query(Merchant.class).optional();
     }
 
     public Optional<Merchant> merchant(UUID id) {
-        return jdbc.sql("select id, mid, name, mcc, city, country, mdr_bps, status from merchants where id = ?")
+        return jdbc.sql("select id, mid, name, mcc, city, country, currency, mdr_bps, status from merchants where id = ?")
                 .param(id).query(Merchant.class).optional();
     }
 
@@ -78,10 +84,20 @@ public class AcquirerStore {
     }
 
     public void answered(String rrn, String responseCode, String authCode, String status) {
+        answered(rrn, responseCode, authCode, status, null, null, null);
+    }
+
+    public void answered(String rrn, String responseCode, String authCode, String status,
+                         Long billingAmountCents, String billingCurrency, String conversionRate) {
         jdbc.sql("""
-                update authorisations set response_code = ?, auth_code = ?, status = ?, answered_at = now()
+                update authorisations
+                set response_code = ?, auth_code = ?, status = ?,
+                    billing_amount_cents = coalesce(?, billing_amount_cents, amount_cents),
+                    billing_currency = coalesce(?, billing_currency, currency),
+                    conversion_rate = coalesce(?, conversion_rate),
+                    answered_at = now()
                 where rrn = ? and status in ('PENDING', 'UNKNOWN')""")
-                .params(responseCode, authCode, status, rrn).update();
+                .params(responseCode, authCode, status, billingAmountCents, billingCurrency, conversionRate, rrn).update();
     }
 
     public Optional<Authorisation> authorisation(String rrn) {

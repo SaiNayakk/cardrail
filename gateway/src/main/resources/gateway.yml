@@ -44,6 +44,15 @@ gateway:
     publishable-key: ${DEMOSHOP_PUBLISHABLE_KEY:}
     webhook-url: ${DEMOSHOP_WEBHOOK_URL:http://127.0.0.1:8207/shop/v1/webhooks}
     webhook-secret: ${DEMOSHOP_WEBHOOK_SECRET:}
+  sprout:
+    enabled: ${SPROUT_MERCHANT_ENABLED:false}
+    name: ${SPROUT_MERCHANT_NAME:Sprout}
+    mcc: ${SPROUT_MERCHANT_MCC:6211}
+    city: ${SPROUT_MERCHANT_CITY:Bengaluru}
+    secret-key: ${SPROUT_SECRET_KEY:}
+    publishable-key: ${SPROUT_PUBLISHABLE_KEY:}
+    webhook-url: ${SPROUT_WEBHOOK_URL:}
+    webhook-secret: ${SPROUT_WEBHOOK_SECRET:}
 
 cardrail:
   internal-key: ${CARDRAIL_INTERNAL_KEY:}

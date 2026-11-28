@@ -164,6 +164,20 @@ class AuthorisingTest {
                 .hasMessageContaining("used before");
     }
 
+    @Test
+    void sendsNumericInrCurrencyForIndianMerchantAndReturnsBillingFields() {
+        String inrMid = controller.onboard(new AcquirerController.OnboardRequest(
+                "Sprout", "6211", "Bengaluru", "IN", 250, "INR")).mid();
+        String rrn = "I" + String.format("%011d", RRN.incrementAndGet());
+
+        // ₹85.00: the fake network approves field 4 under 10,000 minor units and does no FX of its own.
+        var result = authorising.authorise(new Authorising.Request(inrMid, null, "2860010000000012", "3012", "123",
+                8_500, "INR", rrn, null));
+
+        assertThat(result.status()).isEqualTo("APPROVED");
+        assertThat(seen("0100").getLast().get(49)).isEqualTo("356");
+    }
+
     private List<IsoMessage> seen(String mti) {
         return seenByNetwork.stream().filter(m -> m.mti().equals(mti)).toList();
     }

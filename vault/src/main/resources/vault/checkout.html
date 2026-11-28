@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Railpay hosted checkout</title>
+<style>
+  :root { --ink: #18181b; --muted: #6b6b70; --line: #d8d8dc; --accent: #2457d6; --bad: #b3261e; --good: #0f766e; --bg: #f6f7fb; --card: #ffffff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #ececf0; --muted: #a0a0a8; --line: #2d2d35; --bg: #0f1014; --card: #18181b; --bad: #f2b8b5; --good: #5eead4; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 16px; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  main { max-width: 440px; margin: 0 auto; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 24px; }
+  .eyebrow { margin: 0 0 4px; font-size: 13px; color: var(--muted); }
+  h1 { margin: 0 0 12px; font-size: 22px; }
+  .summary { border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 18px; }
+  .row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+  .row + .row { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 14px; color: var(--muted); }
+  .amount { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .charge { font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+  iframe { width: 100%; border: 0; }
+  #card-frame { height: 220px; }
+  #acs-frame { height: 320px; border: 1px solid var(--line); border-radius: 10px; margin-top: 12px; }
+  .actions { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+  button { width: 100%; padding: 12px 16px; font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0; border-radius: 8px; cursor: pointer; }
+  button:disabled { opacity: 0.6; cursor: default; }
+  .back { display: block; text-align: center; font-size: 14px; color: var(--muted); text-decoration: none; padding: 8px; }
+  .error { min-height: 20px; margin: 8px 0 0; font-size: 14px; color: var(--bad); }
+  .status { margin: 8px 0 0; font-size: 14px; color: var(--good); }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow" id="merchant">Railpay hosted checkout</p>
+  <h1 id="title">Pay with card</h1>
+  <section class="summary" id="summary">
+    <div class="row">
+      <span id="description">Card payment</span>
+      <span class="amount" id="tx-amount">—</span>
+    </div>
+    <div class="row" id="fx-row" hidden>
+      <span>Your card will be charged</span>
+      <span class="charge" id="bill-amount">—</span>
+    </div>
+  </section>
+  <div id="card-wrap">
+    <iframe id="card-frame" title="Card details"></iframe>
+    <div class="actions">
+      <button id="pay-btn" type="button" disabled>Pay now</button>
+    </div>
+  </div>
+  <div id="acs-wrap" hidden>
+    <iframe id="acs-frame" title="Confirm with your bank"></iframe>
+  </div>
+  <p class="error" id="error" role="alert"></p>
+  <p class="status" id="status" role="status"></p>
+  <a class="back" id="cancel-link" href="#">Cancel and return</a>
+</main>
+<script>
+(function () {
+  "use strict";
+  var sessionId = location.pathname.split("/").pop();
+  var merchantEl = document.getElementById("merchant");
+  var descEl = document.getElementById("description");
+  var txEl = document.getElementById("tx-amount");
+  var fxRow = document.getElementById("fx-row");
+  var billEl = document.getElementById("bill-amount");
+  var cardWrap = document.getElementById("card-wrap");
+  var cardFrame = document.getElementById("card-frame");
+  var acsWrap = document.getElementById("acs-wrap");
+  var acsFrame = document.getElementById("acs-frame");
+  var payBtn = document.getElementById("pay-btn");
+  var errorEl = document.getElementById("error");
+  var statusEl = document.getElementById("status");
+  var cancelEl = document.getElementById("cancel-link");
+  var sessionState = null;
+
+  function formatMoney(minor, currency) {
+    var c = (currency || "usd").toUpperCase();
+    return new Intl.NumberFormat(c === "INR" ? "en-IN" : "en-US", {
+      style: "currency", currency: c, minimumFractionDigits: 2, maximumFractionDigits: 2
+    }).format(minor / 100);
+  }
+
+  function returnUrlFor(paymentId) {
+    var base = sessionState.returnUrl;
+    var sep = base.indexOf("?") >= 0 ? "&" : "?";
+    var url = base + sep + "session_id=" + encodeURIComponent(sessionId);
+    if (paymentId) { url += "&payment_id=" + encodeURIComponent(paymentId); }
+    return url;
+  }
+
+  function handleState(state) {
+    sessionState = state;
+    merchantEl.textContent = (state.merchantName || "Merchant") + " · via Railpay";
+    descEl.textContent = state.description || "Card payment";
+    txEl.textContent = formatMoney(state.amount, state.currency);
+    if (state.billingCurrency && state.billingCurrency !== state.currency) {
+      fxRow.hidden = false;
+      billEl.textContent = formatMoney(state.billingAmount, state.billingCurrency) + " " + state.billingCurrency.toUpperCase();
+    } else {
+      fxRow.hidden = true;
+    }
+    cancelEl.href = state.cancelUrl || state.returnUrl;
+    payBtn.textContent = "Pay " + formatMoney(state.amount, state.currency) + (fxRow.hidden ? "" : " (" + formatMoney(state.billingAmount, state.billingCurrency) + ")");
+
+    if (state.status === "complete" || state.paymentStatus === "captured" || state.paymentStatus === "authorised" || state.paymentStatus === "unknown") {
+      cardWrap.hidden = true;
+      acsWrap.hidden = true;
+      statusEl.textContent = "Payment received. Returning…";
+      location.assign(returnUrlFor(state.payment));
+      return;
+    }
+    if (state.status === "expired") {
+      cardWrap.hidden = true;
+      payBtn.disabled = true;
+      errorEl.textContent = "This checkout session has expired.";
+      return;
+    }
+    if (state.paymentStatus === "requires_action" && state.challengePath) {
+      cardWrap.hidden = true;
+      acsWrap.hidden = false;
+      acsFrame.src = state.challengePath + (state.challengePath.indexOf("?") >= 0 ? "&" : "?") + "origin=" + encodeURIComponent(location.origin);
+      return;
+    }
+    if (state.paymentStatus === "declined") {
+      payBtn.disabled = false;
+      cardWrap.hidden = false;
+      acsWrap.hidden = true;
+      errorEl.textContent = state.declineReason || "The card was declined. Try another card or return.";
+    }
+    if (!cardFrame.src && state.publishableKey) {
+      cardFrame.src = "/hosted/card-form?key=" + encodeURIComponent(state.publishableKey) + "&origin=" + encodeURIComponent(location.origin);
+    }
+  }
+
+  function postJson(url, body) {
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {})
+    }).then(function (r) {
+      return r.json().then(function (b) { if (!r.ok) { throw b; } return b; });
+    });
+  }
+
+  window.addEventListener("message", function (event) {
+    if (event.origin !== location.origin || !event.data) { return; }
+    if (event.data.type === "cardrail:ready") {
+      payBtn.disabled = false;
+    } else if (event.data.type === "cardrail:error") {
+      payBtn.disabled = false;
+      errorEl.textContent = event.data.message || "Check your card details.";
+    } else if (event.data.type === "cardrail:token") {
+      statusEl.textContent = "Authorising card…";
+      postJson(encodeURIComponent(sessionId) + "/pay", { token: event.data.token.id })
+        .then(handleState)
+        .catch(function (err) {
+          payBtn.disabled = false;
+          statusEl.textContent = "";
+          errorEl.textContent = (err && err.detail) || "Payment couldn't be completed.";
+        });
+    } else if (event.data.type === "cardrail:authentication") {
+      statusEl.textContent = "Confirming with your bank…";
+      postJson(encodeURIComponent(sessionId) + "/confirm", {})
+        .then(handleState)
+        .catch(function (err) {
+          payBtn.disabled = false;
+          statusEl.textContent = "";
+          errorEl.textContent = (err && err.detail) || "Couldn't confirm the payment.";
+        });
+    }
+  });
+
+  payBtn.addEventListener("click", function () {
+    errorEl.textContent = "";
+    statusEl.textContent = "";
+    payBtn.disabled = true;
+    cardFrame.contentWindow.postMessage({ type: "cardrail:tokenise" }, location.origin);
+  });
+
+  fetch(encodeURIComponent(sessionId) + "/state")
+    .then(function (r) { return r.json().then(function (b) { if (!r.ok) { throw b; } return b; }); })
+    .then(handleState)
+    .catch(function (err) {
+      errorEl.textContent = (err && err.detail) || "Checkout session not found.";
+    });
+})();
+</script>
+</body>
+</html>

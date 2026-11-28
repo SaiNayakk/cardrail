@@ -142,21 +142,22 @@ public class IssuerBooks implements ApplicationRunner {
             return;
         }
         Optional<Auth> found = lockAuth(r.acquirerId(), r.rrn());
+        long a = r.billingAmountCents();
+        long interchange = r.interchangeBillingCents();
         if (found.isEmpty()) {
             // Nothing to post it to: kept aside for a person, and reconciliation reports it.
-            ledger.post(Ledger.journal(key, "Unmatched " + r.type() + " " + r.rrn()).move(r.amountCents(), DUE_RAILNET, "suspense:unmatched"));
+            ledger.post(Ledger.journal(key, "Unmatched " + r.type() + " " + r.rrn()).move(a, DUE_RAILNET, "suspense:unmatched"));
             log.warn("Clearing record {} {} matches no authorisation; held in suspense", r.type(), r.rrn());
             return;
         }
         Auth auth = found.get();
         String account = cardholder(auth.accountId());
-        long a = r.amountCents();
         switch (r.type()) {
             case SALE -> {
                 // the cardholder pays; Kestrel owes Railnet the sale and earns interchange on it
                 ledger.post(Ledger.journal(key, "Purchase " + r.rrn() + " at " + r.merchantId())
                         .move(a, DUE_RAILNET, account)
-                        .move(r.interchangeCents(), "income:interchange", DUE_RAILNET));
+                        .move(interchange, "income:interchange", DUE_RAILNET));
                 jdbc.sql("""
                         update authorisations set status = 'CLEARED', hold_cents = 0, cleared_cents = cleared_cents + ?,
                                cleared_at = now(), merchant_id = ?, terminal_id = ?
@@ -179,7 +180,7 @@ public class IssuerBooks implements ApplicationRunner {
             case CHARGEBACK -> log.warn("Railnet sent Kestrel Bank its own kind of record ({}); ignored", r.rrn());
         }
         trace.note(r.rrn(), Parties.KESTREL, Parties.KESTREL, "Posted: " + describe(r.type()) + " of " + dollars(a)
-                + (r.interchangeCents() > 0 ? "; interchange earned " + dollars(r.interchangeCents()) : ""), Map.of("account", account));
+                + (interchange > 0 ? "; interchange earned " + dollars(interchange) : ""), Map.of("account", account));
     }
 
     /** The account row follows the books: money in or out of a debit account; owed less or more on a credit card. */
@@ -225,9 +226,11 @@ public class IssuerBooks implements ApplicationRunner {
     /** A cardholder disputes a cleared purchase: they get the money back now, and the merchant's bank is charged back. */
     public DisputeView dispute(String rrn, String reasonCode) {
         return tx.execute(s -> {
-            record Row(UUID id, UUID accountId, String acquirerId, String kind, String accountKind, long clearedCents, String status) {}
+            record Row(UUID id, UUID accountId, String acquirerId, String kind, String accountKind, long clearedCents,
+                       String status, Long txAmountCents, String txCurrency, String conversionRate) {}
             Row row = jdbc.sql("""
-                    select a.id, a.account_id, a.acquirer_id, a.kind, acc.kind as account_kind, a.cleared_cents, a.status
+                    select a.id, a.account_id, a.acquirer_id, a.kind, acc.kind as account_kind, a.cleared_cents, a.status,
+                           a.tx_amount_cents, a.tx_currency, a.conversion_rate
                     from authorisations a join accounts acc on acc.id = a.account_id
                     where a.rrn = ? and a.kind = 'PURCHASE' for update of a""")
                     .param(rrn).query(Row.class).optional()
@@ -237,10 +240,14 @@ public class IssuerBooks implements ApplicationRunner {
                         "only a purchase that has been cleared can be disputed; an uncleared one can still be reversed by the merchant");
             }
             String id = "dsp_" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
+            long txAmt = row.txAmountCents() != null ? row.txAmountCents() : row.clearedCents();
+            String txCur = row.txCurrency() != null ? row.txCurrency() : "840";
             boolean created = jdbc.sql("""
-                    insert into disputes (id, authorisation_id, account_id, acquirer_id, rrn, amount_cents, reason_code, status)
-                    values (?, ?, ?, ?, ?, ?, ?, 'OPEN') on conflict (acquirer_id, rrn) do nothing""")
-                    .params(id, row.id(), row.accountId(), row.acquirerId(), rrn, row.clearedCents(), reasonCode).update() == 1;
+                    insert into disputes (id, authorisation_id, account_id, acquirer_id, rrn, amount_cents, reason_code, status,
+                                          tx_amount_cents, tx_currency, conversion_rate)
+                    values (?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?) on conflict (acquirer_id, rrn) do nothing""")
+                    .params(id, row.id(), row.accountId(), row.acquirerId(), rrn, row.clearedCents(), reasonCode,
+                            txAmt, txCur, row.conversionRate()).update() == 1;
             if (!created) {
                 throw new ApiException(HttpStatus.CONFLICT, "already_disputed", "this purchase is disputed already");
             }
@@ -256,10 +263,13 @@ public class IssuerBooks implements ApplicationRunner {
     /** Disputes not yet charged back go to Railnet in a clearing file of Kestrel Bank's own. */
     public void sendChargebacks() {
         record Open(String id, String acquirerId, String rrn, long amountCents, String reasonCode, String authCode, String mcc,
-                    String merchantId, String terminalId, String bin, String last4) {}
+                    String merchantId, String terminalId, String bin, String last4,
+                    long txAmountCents, String txCurrency, String conversionRate) {}
         List<Open> open = jdbc.sql("""
                 select d.id, d.acquirer_id, d.rrn, d.amount_cents, d.reason_code, a.auth_code, coalesce(a.mcc, '0000') as mcc,
-                       coalesce(a.merchant_id, '') as merchant_id, coalesce(a.terminal_id, '') as terminal_id, c.bin, c.last4
+                       coalesce(a.merchant_id, '') as merchant_id, coalesce(a.terminal_id, '') as terminal_id, c.bin, c.last4,
+                       coalesce(d.tx_amount_cents, d.amount_cents) as tx_amount_cents,
+                       coalesce(d.tx_currency, '840') as tx_currency, d.conversion_rate
                 from disputes d join authorisations a on a.id = d.authorisation_id join cards c on c.id = a.card_id
                 where d.status = 'OPEN' order by d.created_at limit 500""")
                 .query(Open.class).list();
@@ -269,8 +279,9 @@ public class IssuerBooks implements ApplicationRunner {
         LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
         List<Record> records = new ArrayList<>();
         for (Open d : open) {
-            records.add(new Record(Type.CHARGEBACK, d.acquirerId(), props.institutionId(), d.rrn(), d.authCode(), d.amountCents(),
-                    "840", today, d.mcc(), d.merchantId(), d.terminalId(), d.bin(), d.last4(), 0, d.reasonCode(), null, d.id()));
+            records.add(new Record(Type.CHARGEBACK, d.acquirerId(), props.institutionId(), d.rrn(), d.authCode(), d.txAmountCents(),
+                    d.txCurrency(), today, d.mcc(), d.merchantId(), d.terminalId(), d.bin(), d.last4(), 0, d.reasonCode(), null, d.id(),
+                    d.amountCents(), "840", d.conversionRate(), 0));
         }
         String fileId = "KB-" + System.currentTimeMillis();
         String file = ClearingFile.write(new ClearingFile.Header(fileId, props.institutionId(), "900001", today,

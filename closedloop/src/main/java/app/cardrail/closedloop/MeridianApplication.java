@@ -32,5 +32,15 @@ public class MeridianApplication {
      */
     @ConfigurationProperties("meridian")
     public record Properties(String institutionId, String isoBind, int isoPort, String key, String gatewayUrl, String traceUrl,
-                             String internalKey, boolean demo) {}
+                             String internalKey, boolean demo, Fx fx) {
+
+        public record Fx(java.math.BigDecimal inrPerUsd, int markupBps) {}
+
+        public Fx effectiveFx() {
+            java.math.BigDecimal rate = fx != null && fx.inrPerUsd() != null && fx.inrPerUsd().signum() > 0
+                    ? fx.inrPerUsd() : new java.math.BigDecimal("85.00");
+            int markup = fx != null && fx.markupBps() >= 0 ? fx.markupBps() : 200;
+            return new Fx(rate, markup);
+        }
+    }
 }

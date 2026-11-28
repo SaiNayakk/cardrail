@@ -306,7 +306,7 @@ components:
           description: In the smallest unit of the currency (cents)
         currency:
           type: string
-          enum: [usd]
+          enum: [usd, inr]
         source:
           type: string
           pattern: '^tok_'
@@ -352,6 +352,10 @@ components:
         refunds:
           type: array
           items: { $ref: '#/components/schemas/Refund' }
+        billingAmount: { type: integer, description: Cardholder billing amount in minor units when converted }
+        billingCurrency: { type: string, description: Cardholder billing currency (3-letter ISO code, lowercase) }
+        conversionRate: { type: string, description: ISO 8583 field 10 conversion rate }
+        checkoutSessionId: { type: string }
         createdAt: { type: string, format: date-time }
     Refund:
       type: object
@@ -390,6 +394,7 @@ components:
         object: { const: dispute }
         payment: { type: string, pattern: '^pay_' }
         amount: { type: integer }
+        currency: { type: string }
         reason: { type: string, description: The reason in plain words }
         reasonCode: { type: string, description: 'The network reason code: 1040 fraud, 1310 not received, 1330 not as described, 1240 charged twice' }
         status:
@@ -407,6 +412,7 @@ components:
         refunds: { type: integer }
         fees: { type: integer, description: The merchant discount (MDR) on the sales }
         disputes: { type: integer, description: Chargebacks less those you won back }
+        currency: { type: string }
         createdAt: { type: string, format: date-time }
     Problem:
       type: object

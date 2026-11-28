@@ -7,7 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Railnet's clearing file: fixed-width ASCII records of 160 characters, one per line, the way card networks' batch
+ * Railnet's clearing file: fixed-width ASCII records of 195 characters, one per line, the way card networks' batch
  * files are (Visa's BASE II and Mastercard's IPM are binary or longer, but the shape is the same): a header, the
  * transactions, and a trailer with a count and a total so a truncated file is noticed.
  *
@@ -15,15 +15,16 @@ import java.util.List;
  * Header   H0 | file id 20 | sender 11 | receiver 11 | business date 8 | created 14 | spaces
  * Detail   type 2 | acquirer 11 | issuer 11 | RRN 12 | auth code 6 | amount 12 | currency 3 | date 8 | MCC 4
  *          | merchant id 15 | terminal 8 | BIN 6 | last four 4 | interchange 12 | reason 4 | original RRN 12 | dispute 30
+ *          | billing amount 12 | billing currency 3 | conversion rate 8 | interchange billing 12
  * Trailer  T0 | record count 8 | total amount 15 | spaces
  * </pre>
  *
  * Records carry the BIN and last four, never a full card number: every party finds the authorisation a record
- * belongs to by the acquirer and the RRN. Interchange is filled in by the network.
+ * belongs to by the acquirer and the RRN. Interchange and conversion fields are filled in by the network.
  */
 public final class ClearingFile {
 
-    public static final int WIDTH = 160;
+    public static final int WIDTH = 195;
     private static final DateTimeFormatter DATE = DateTimeFormatter.BASIC_ISO_DATE;
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
 
@@ -58,16 +59,42 @@ public final class ClearingFile {
 
     public record Record(Type type, String acquirerId, String issuerId, String rrn, String authCode, long amountCents,
                          String currency, LocalDate date, String mcc, String merchantId, String terminalId, String bin,
-                         String last4, long interchangeCents, String reasonCode, String originalRrn, String disputeId) {
+                         String last4, long interchangeCents, String reasonCode, String originalRrn, String disputeId,
+                         long billingAmountCents, String billingCurrency, String conversionRate,
+                         long interchangeBillingCents) {
+
+        public Record(Type type, String acquirerId, String issuerId, String rrn, String authCode, long amountCents,
+                      String currency, LocalDate date, String mcc, String merchantId, String terminalId, String bin,
+                      String last4, long interchangeCents, String reasonCode, String originalRrn, String disputeId) {
+            this(type, acquirerId, issuerId, rrn, authCode, amountCents, currency, date, mcc, merchantId, terminalId,
+                    bin, last4, interchangeCents, reasonCode, originalRrn, disputeId,
+                    amountCents, currency, null, interchangeCents);
+        }
 
         public Record withIssuer(String issuer) {
-            return new Record(type, acquirerId, issuer, rrn, authCode, amountCents, currency, date, mcc, merchantId, terminalId,
-                    bin, last4, interchangeCents, reasonCode, originalRrn, disputeId);
+            return new Record(type, acquirerId, issuer, rrn, authCode, amountCents, currency, date, mcc, merchantId,
+                    terminalId, bin, last4, interchangeCents, reasonCode, originalRrn, disputeId,
+                    billingAmountCents, billingCurrency, conversionRate, interchangeBillingCents);
         }
 
         public Record withInterchange(long cents) {
-            return new Record(type, acquirerId, issuerId, rrn, authCode, amountCents, currency, date, mcc, merchantId, terminalId,
-                    bin, last4, cents, reasonCode, originalRrn, disputeId);
+            return withInterchange(cents, cents);
+        }
+
+        public Record withInterchange(long cents, long billingCents) {
+            return new Record(type, acquirerId, issuerId, rrn, authCode, amountCents, currency, date, mcc, merchantId,
+                    terminalId, bin, last4, cents, reasonCode, originalRrn, disputeId,
+                    billingAmountCents, billingCurrency, conversionRate, billingCents);
+        }
+
+        public Record withBilling(long billingAmountCents, String billingCurrency, String conversionRate) {
+            return new Record(type, acquirerId, issuerId, rrn, authCode, amountCents, currency, date, mcc, merchantId,
+                    terminalId, bin, last4, interchangeCents, reasonCode, originalRrn, disputeId,
+                    billingAmountCents, billingCurrency, conversionRate, interchangeBillingCents);
+        }
+
+        public String effectiveBillingCurrency() {
+            return billingCurrency == null || billingCurrency.isBlank() ? currency : billingCurrency;
         }
     }
 
@@ -85,7 +112,9 @@ public final class ClearingFile {
             line(out, r.type().code + num(r.acquirerId(), 11) + num(r.issuerId(), 11) + text(r.rrn(), 12) + text(r.authCode(), 6)
                     + num(r.amountCents(), 12) + num(r.currency(), 3) + r.date().format(DATE) + num(r.mcc(), 4)
                     + text(r.merchantId(), 15) + text(r.terminalId(), 8) + num(r.bin(), 6) + num(r.last4(), 4)
-                    + num(r.interchangeCents(), 12) + text(r.reasonCode(), 4) + text(r.originalRrn(), 12) + text(r.disputeId(), 30));
+                    + num(r.interchangeCents(), 12) + text(r.reasonCode(), 4) + text(r.originalRrn(), 12) + text(r.disputeId(), 30)
+                    + num(r.billingAmountCents(), 12) + num(r.effectiveBillingCurrency(), 3)
+                    + text(r.conversionRate(), 8) + num(r.interchangeBillingCents(), 12));
             total += r.amountCents();
         }
         line(out, "T0" + num(records.size(), 8) + num(total, 15));
@@ -126,7 +155,8 @@ public final class ClearingFile {
                         d.substring(54, 57), LocalDate.parse(d.substring(57, 65), DATE), d.substring(65, 69),
                         d.substring(69, 84).trim(), d.substring(84, 92).trim(), d.substring(92, 98), d.substring(98, 102),
                         Long.parseLong(d.substring(102, 114)), blank(d.substring(114, 118)), blank(d.substring(118, 130)),
-                        blank(d.substring(130, 160)));
+                        blank(d.substring(130, 160)), Long.parseLong(d.substring(160, 172)), d.substring(172, 175),
+                        blank(d.substring(175, 183)), Long.parseLong(d.substring(183, 195)));
                 records.add(r);
                 total += r.amountCents();
             } catch (RuntimeException e) {

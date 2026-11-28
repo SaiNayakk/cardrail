@@ -29,12 +29,15 @@ class GatewayController {
     private final Merchants merchants;
     private final Payments payments;
     private final Disputes disputes;
+    private final CheckoutSessions checkoutSessions;
     private final Idempotency idempotency;
 
-    GatewayController(Merchants merchants, Payments payments, Disputes disputes, Idempotency idempotency) {
+    GatewayController(Merchants merchants, Payments payments, Disputes disputes, CheckoutSessions checkoutSessions,
+                      Idempotency idempotency) {
         this.merchants = merchants;
         this.payments = payments;
         this.disputes = disputes;
+        this.checkoutSessions = checkoutSessions;
         this.idempotency = idempotency;
     }
 
@@ -234,8 +237,54 @@ class GatewayController {
                 ResponseEntity.status(HttpStatus.CREATED).body(PaymentView.RefundView.of(payments.refund(merchant, id, amount))));
     }
 
+    @GetMapping("/v3/fx/quote")
+    CheckoutSessions.FxQuote fxQuote(@RequestHeader(value = "Authorization", required = false) String authorization,
+                                     @RequestParam(defaultValue = "inr") String currency,
+                                     @RequestParam long amount) {
+        merchants.authenticate(authorization);
+        return checkoutSessions.quote(currency, amount);
+    }
+
+    record CreateCheckoutSession(@NotNull @Min(1) @Max(99_999_999L) Long amount, @NotBlank String currency,
+                                 @Size(max = 200) String description, @Size(max = 100) String clientReferenceId,
+                                 @NotBlank @Size(max = 500) String returnUrl, @Size(max = 500) String cancelUrl) {}
+
+    @PostMapping("/v3/checkout-sessions")
+    ResponseEntity<?> createCheckoutSession(@RequestHeader(value = "Authorization", required = false) String authorization,
+                                            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+                                            @Valid @RequestBody CreateCheckoutSession body) {
+        Merchants.Merchant merchant = merchants.authenticate(authorization);
+        return idempotency.run(merchant.id(), "cs:" + idempotencyKey, idempotencyKey, body, () ->
+                ResponseEntity.status(HttpStatus.CREATED).body(checkoutSessions.create(merchant, body.amount(),
+                        body.currency(), body.description(), body.clientReferenceId(), body.returnUrl(), body.cancelUrl())));
+    }
+
+    @GetMapping("/v3/checkout-sessions/{id}")
+    CheckoutSessions.View getCheckoutSession(@RequestHeader(value = "Authorization", required = false) String authorization,
+                                             @PathVariable String id) {
+        return checkoutSessions.getForMerchant(merchants.authenticate(authorization).id(), id);
+    }
+
+    @GetMapping("/internal/v1/checkout-sessions/{id}")
+    CheckoutSessions.PublicState internalCheckoutSession(@PathVariable String id) {
+        return checkoutSessions.getPublic(id);
+    }
+
+    record CheckoutPay(@NotBlank String token) {}
+
+    @PostMapping("/internal/v1/checkout-sessions/{id}/pay")
+    CheckoutSessions.PublicState internalCheckoutPay(@PathVariable String id, @Valid @RequestBody CheckoutPay body) {
+        return checkoutSessions.pay(id, body.token());
+    }
+
+    @PostMapping("/internal/v1/checkout-sessions/{id}/confirm")
+    CheckoutSessions.PublicState internalCheckoutConfirm(@PathVariable String id) {
+        return checkoutSessions.confirm(id);
+    }
+
     record CreateMerchant(@NotBlank @Size(max = 60) String name, @Pattern(regexp = "[0-9]{4}") String mcc,
-                          @NotBlank @Size(max = 40) String city, @Size(max = 300) String webhookUrl) {}
+                          @NotBlank @Size(max = 40) String city, @Pattern(regexp = "[A-Z]{2}") String country,
+                          @Pattern(regexp = "[A-Z]{3}") String currency, @Size(max = 300) String webhookUrl) {}
 
     record MerchantCreated(String id, String name, String mid, String secretKey, String publishableKey, String webhookSecret) {}
 
@@ -243,7 +292,8 @@ class GatewayController {
     @PostMapping("/internal/v1/merchants")
     @ResponseStatus(HttpStatus.CREATED)
     MerchantCreated createMerchant(@Valid @RequestBody CreateMerchant body) {
-        var created = merchants.create(body.name(), body.mcc(), body.city(), body.webhookUrl(), null, null, null);
+        var created = merchants.create(body.name(), body.mcc(), body.city(), body.country(), body.currency(),
+                body.webhookUrl(), null, null, null);
         return new MerchantCreated(created.merchant().id(), created.merchant().name(), created.merchant().acquirerMid(),
                 created.secretKey(), created.merchant().publishableKey(), created.webhookSecret());
     }

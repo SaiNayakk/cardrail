@@ -55,6 +55,12 @@ Pre-prod runs the clearing day fast (files every 5 s, settlement every 15 s), so
 | CLOSED-01 | A Meridian card goes from the acquirer straight to Meridian and back, with no network hop; Meridian keeps its 3% discount and its books balance |
 | CLOSED-02 | Meridian declines over a cardmember's limit, as the issuer it is |
 
+## Cross-border FX (Sprout)
+
+| Id | Checks |
+|---|---|
+| FX-01 | Sprout (`IN`/`INR`, MCC `6211`) creates a `v3` checkout session for an INR wallet top-up, converts via Railnet (`4/49` `356` -> `6/51` `840` + field `10`), authorises at Kestrel Bank in USD, and keeps all parties' books balanced |
+
 ## Performance
 
 | Id | Hypothesis | Last result (CI pre-prod, 2026-11-02) |

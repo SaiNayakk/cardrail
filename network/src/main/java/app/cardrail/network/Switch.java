@@ -39,9 +39,10 @@ public class Switch {
     private final NetworkKeys keys;
     private final Iso8583Codec codec;
     private final TraceReporter trace;
+    private final FxRates fx;
 
     public Switch(NetworkProperties props, Routing routing, IssuerLinks links, IssuerHealth health, StandIn standIn,
-                  NetworkStore store, NetworkKeys keys, Iso8583Codec codec, TraceReporter trace) {
+                  NetworkStore store, NetworkKeys keys, Iso8583Codec codec, TraceReporter trace, FxRates fx) {
         this.props = props;
         this.routing = routing;
         this.links = links;
@@ -51,6 +52,7 @@ public class Switch {
         this.keys = keys;
         this.codec = codec;
         this.trace = trace;
+        this.fx = fx;
     }
 
     public IsoMessage authorise(IsoMessage request, String acquirerParty) {
@@ -65,50 +67,70 @@ public class Switch {
         if (!routing.isAcquirer(acquirer)) {
             return reply(request, request.response(DO_NOT_HONOUR), acquirerParty);
         }
+        String currency = request.get(49);
+        if (!FxRates.USD.equals(currency) && !FxRates.INR.equals(currency)) {
+            return reply(request, request.response(DO_NOT_HONOUR), acquirerParty);
+        }
+        long txAmount = Long.parseLong(request.get(4));
+        FxRates.Quote quote = FxRates.INR.equals(currency) ? fx.quote(currency, txAmount) : null;
+        IsoMessage enriched = copy(request);
+        if (quote != null) {
+            enriched.set(6, String.format("%012d", quote.billingAmount()))
+                    .set(10, quote.conversionRate())
+                    .set(51, FxRates.USD);
+        }
 
         var answered = store.answer(acquirer, rrn, stan);
         if (answered.isPresent()) {
             // a repeat of a request already answered (or reversed before it arrived): the same answer, nobody asked again
-            IsoMessage response = request.response(answered.get().responseCode());
+            IsoMessage response = enriched.response(answered.get().responseCode());
             if (answered.get().authCode() != null) {
                 response.set(38, answered.get().authCode());
             }
-            return reply(request, response, acquirerParty);
+            return reply(enriched, response, acquirerParty);
         }
 
         var range = routing.route(request.get(2));
         String networkStan = links.nextStan();
         String issuerId = range.map(Routing.Range::issuerId).orElse(null);
+        long billingAmount = quote != null ? quote.billingAmount() : txAmount;
+        String billingCurrency = FxRates.USD;
+        String rate = quote != null ? quote.conversionRate() : null;
         boolean first = store.requested(acquirer, rrn, stan, issuerId, networkStan, request.get(2), keys.panHash(request.get(2)),
-                request.mti(), Long.parseLong(request.get(4)), request.get(49));
+                request.mti(), txAmount, currency, billingAmount, billingCurrency, rate);
         if (!first) {
             // the same request is still with the issuer: it is answered once, on the first copy
-            return reply(request, request.response(DUPLICATE), acquirerParty);
+            return reply(enriched, enriched.response(DUPLICATE), acquirerParty);
         }
         if (range.isEmpty() || links.link(issuerId).isEmpty()) {
-            return decided(request, request.response(NO_ROUTE), acquirerParty, NETWORK);
+            return decided(enriched, enriched.response(NO_ROUTE), acquirerParty, NETWORK);
         }
         String issuerParty = Parties.issuer(issuerId);
         if (!health.isUp(issuerId)) {
-            return standIn(request, issuerId, acquirerParty, issuerParty + " isn't answering", false);
+            return standIn(enriched, issuerId, acquirerParty, issuerParty + " isn't answering", false);
         }
 
-        IsoMessage forwarded = copy(request).set(11, networkStan).set(33, props.institutionId()).set(100, issuerId);
+        IsoMessage forwarded = copy(enriched).set(11, networkStan).set(33, props.institutionId()).set(100, issuerId);
         trace.iso(rrn, Parties.RAILNET, issuerParty, forwarded);
         try {
             IsoMessage issuerResponse = links.link(issuerId).get().send(forwarded, props.issuerTimeout()).get();
             health.answered(issuerId);
             IsoMessage response = copy(issuerResponse).set(11, stan).remove(33).remove(100);
-            return decided(request, response, acquirerParty, ISSUER);
+            if (quote != null) {
+                if (!response.has(6)) response.set(6, enriched.get(6));
+                if (!response.has(10)) response.set(10, enriched.get(10));
+                if (!response.has(51)) response.set(51, enriched.get(51));
+            }
+            return decided(enriched, response, acquirerParty, ISSUER);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
             health.missed(issuerId);
             log.warn("Issuer {} didn't answer {}: {}", issuerId, rrn, cause.getMessage());
-            return standIn(request, issuerId, acquirerParty, cause instanceof IsoTimeoutException
+            return standIn(enriched, issuerId, acquirerParty, cause instanceof IsoTimeoutException
                     ? "No answer within " + props.issuerTimeout().toMillis() + " ms" : issuerParty + " unreachable", true);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return decided(request, request.response(SYSTEM_ERROR), acquirerParty, NETWORK);
+            return decided(enriched, enriched.response(SYSTEM_ERROR), acquirerParty, NETWORK);
         }
     }
 
@@ -159,29 +181,37 @@ public class Switch {
             return reply(reversal, reversal.response(APPROVED), acquirerParty);
         }
         String issuerParty = Parties.issuer(issuerId);
+        IsoMessage enrichedReversal = copy(reversal);
+        if (original.get().conversionRate() != null && !enrichedReversal.has(6) && enrichedReversal.has(4)) {
+            long billing = app.cardrail.iso8583.ConversionRate.convert(
+                    Long.parseLong(enrichedReversal.get(4)), original.get().conversionRate());
+            enrichedReversal.set(6, String.format("%012d", billing))
+                    .set(10, original.get().conversionRate())
+                    .set(51, FxRates.USD);
+        }
         // An earlier advice for this payment may still be queued: the reversal must not overtake it.
         boolean queuedBehind = store.hasPendingAdvice(issuerId, acquirer, rrn);
         if (health.isUp(issuerId) && !queuedBehind && links.link(issuerId).isPresent()) {
-            IsoMessage forwarded = copy(reversal).set(11, links.nextStan()).set(33, props.institutionId()).set(100, issuerId);
+            IsoMessage forwarded = copy(enrichedReversal).set(11, links.nextStan()).set(33, props.institutionId()).set(100, issuerId);
             trace.iso(rrn, Parties.RAILNET, issuerParty, forwarded);
             try {
                 IsoMessage issuerResponse = links.link(issuerId).get().send(forwarded, props.issuerTimeout()).get();
                 health.answered(issuerId);
                 store.reversed(acquirer, rrn);
-                return reply(reversal, copy(issuerResponse).set(11, reversal.get(11)).remove(33).remove(100), acquirerParty);
+                return reply(enrichedReversal, copy(issuerResponse).set(11, reversal.get(11)).remove(33).remove(100), acquirerParty);
             } catch (ExecutionException e) {
                 health.missed(issuerId);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return reply(reversal, reversal.response(SYSTEM_ERROR), acquirerParty);
+                return reply(enrichedReversal, enrichedReversal.response(SYSTEM_ERROR), acquirerParty);
             }
         }
-        IsoMessage owed = copyAs("0420", copy(reversal).set(33, props.institutionId()).set(100, issuerId));
+        IsoMessage owed = copyAs("0420", copy(enrichedReversal).set(33, props.institutionId()).set(100, issuerId));
         store.enqueueAdvice(issuerId, acquirer, rrn, "0420", keys.seal(codec.encode(owed)));
         store.reversed(acquirer, rrn);
         trace.note(rrn, Parties.RAILNET, issuerParty, "Reversal accepted for " + issuerParty + "; delivered when it answers (0420)",
                 Map.of());
-        return reply(reversal, reversal.response(APPROVED), acquirerParty);
+        return reply(enrichedReversal, enrichedReversal.response(APPROVED), acquirerParty);
     }
 
     private IsoMessage decided(IsoMessage request, IsoMessage response, String acquirerParty, String decidedBy) {

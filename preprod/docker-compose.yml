@@ -117,6 +117,10 @@ services:
       DEMOSHOP_SECRET_KEY: sk_test_preprodOnlyDemoShopSecretKey0001
       DEMOSHOP_PUBLISHABLE_KEY: pk_test_preprodOnlyDemoShop01
       DEMOSHOP_WEBHOOK_SECRET: whsec_preprodOnlyDemoShopWebhookSecret01
+      SPROUT_MERCHANT_ENABLED: "true"
+      SPROUT_SECRET_KEY: sk_test_preprodOnlySproutSecretKey00001
+      SPROUT_PUBLISHABLE_KEY: pk_test_preprodOnlySprout01
+      SPROUT_WEBHOOK_SECRET: whsec_preprodOnlySproutWebhookSecret01
     healthcheck:
       test: ["CMD-SHELL", "for p in 8201 8202 8203 8207; do wget -qO- http://127.0.0.1:$$p/actuator/health/readiness | grep -q UP || exit 1; done"]
       interval: 3s

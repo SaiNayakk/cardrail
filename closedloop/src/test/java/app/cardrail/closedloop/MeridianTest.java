@@ -103,6 +103,30 @@ class MeridianTest {
         assertThat(send(m).get(39)).isEqualTo("00");
     }
 
+    @Test
+    void convertsInrPurchaseForMeridianCardmemberAndPaysMerchantInInr() throws Exception {
+        var card = meridian.open("FX Member", 50_000, "390000000000" + String.format("%02d", 10 + N.incrementAndGet()), "3012", null);
+        String rrn = rrn();
+
+        IsoMessage answer = send(request(card, rrn, 850_000, card.cid()).set(49, "356")
+                .set(42, "RPA000000000010").set(43, "Sprout                   Bengaluru    IN"));
+
+        assertThat(answer.get(39)).isEqualTo("00");
+        assertThat(answer.get(6)).isEqualTo("000000010200");
+        assertThat(answer.get(10)).isEqualTo("70120000");
+        assertThat(answer.get(51)).isEqualTo("840");
+
+        var submitted = meridian.submit(file(new Record(Type.SALE, "400101", "390001", rrn, answer.get(38), 850_000, "356", LocalDate.now(),
+                "6211", "RPA000000000010", "W0000001", "390000", card.pan().substring(11), 0, null, null, null,
+                10_200, "840", "70120000", 0)));
+        assertThat(submitted.accepted()).isEqualTo(1);
+        assertThat(meridian.ledger().balance("cardmember:" + card.accountId())).isEqualTo(10_200);
+        assertThat(meridian.ledger().balance("merchant:RPA000000000010:INR")).isEqualTo(-824_500);
+        var payout = meridian.payOut().stream().filter(p -> p.mid().equals("RPA000000000010")).findFirst().orElseThrow();
+        assertThat(payout.amountCents()).isEqualTo(824_500);
+        assertThat(meridian.ledger().total()).isZero();
+    }
+
     private IsoMessage send(IsoMessage m) throws Exception {
         return acquirer.send(m, Duration.ofSeconds(5)).get();
     }

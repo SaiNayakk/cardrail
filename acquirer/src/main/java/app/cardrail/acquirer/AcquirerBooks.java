@@ -7,6 +7,7 @@ import app.cardrail.common.clearing.ClearingFile.Record;
 import app.cardrail.common.clearing.ClearingFile.Type;
 import app.cardrail.common.ledger.Ledger;
 import app.cardrail.common.trace.TraceReporter;
+import app.cardrail.iso8583.ConversionRate;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -34,14 +35,8 @@ import java.util.UUID;
 
 /**
  * Railpay Acquiring's money side: presenting what merchants captured to Railnet, booking what Railnet settles, paying
- * merchants, and chargebacks.
- *
- * <p>The books are double entry (debits positive). For a sale of A with a merchant discount (MDR) of m, Railnet owes
- * us A and we owe the merchant A - m: the MDR is our income. At settlement Railnet keeps interchange and its fee, and
- * pays the rest; what we keep is the MDR less those, which on a small debit payment can be less than nothing.
- *
- * <p>A merchant is paid only what has settled (sales less refunds, its fees, chargebacks), and never a negative
- * amount: a merchant that owes after chargebacks has it taken from its next payout.
+ * merchants, and chargebacks. Accounts are kept per settlement currency ({@code USD} uses plain account names;
+ * {@code INR} uses {@code :INR} suffix).
  */
 @Service
 public class AcquirerBooks {
@@ -83,6 +78,18 @@ public class AcquirerBooks {
         return "merchant:" + mid;
     }
 
+    static String account(String base, String currency) {
+        return isInr(currency) ? base + ":INR" : base;
+    }
+
+    static boolean isInr(String currency) {
+        return "356".equals(currency) || "INR".equalsIgnoreCase(currency);
+    }
+
+    static String alphaCurrency(String currency) {
+        return isInr(currency) ? "INR" : "USD";
+    }
+
     @Scheduled(fixedDelayString = "${acquirer.clearing-every:2m}", initialDelayString = "${acquirer.clearing-every:2m}")
     public void cycle() {
         try {
@@ -98,12 +105,14 @@ public class AcquirerBooks {
 
     // ---- presenting: what merchants captured and refunded, and answers to chargebacks
 
-    record ToPresent(String rrn, String kind, String status, long amountCents, long capturedCents, String authCode, String mid,
-                     String mcc, String tid, String bin, String last4, int mdrBps, String originalRrn, java.time.Instant createdAt,
-                     String scheme) {}
+    record ToPresent(String rrn, String kind, String status, long amountCents, String currency, long capturedCents,
+                     Long billingAmountCents, String billingCurrency, String conversionRate, String authCode,
+                     String mid, String mcc, String tid, String bin, String last4, int mdrBps, String originalRrn,
+                     java.time.Instant createdAt, String scheme) {}
 
-    record ToRepresent(String disputeId, String rrn, long amountCents, String reasonCode, String authCode, String mid, String mcc,
-                       String tid, String bin, String last4) {}
+    record ToRepresent(String disputeId, String rrn, long amountCents, String currency, Long billingAmountCents,
+                       String billingCurrency, String conversionRate, String reasonCode, String authCode,
+                       String mid, String mcc, String tid, String bin, String last4) {}
 
     record Rejected(String type, String rrn, String reason) {}
 
@@ -111,8 +120,9 @@ public class AcquirerBooks {
 
     public void present() {
         List<ToPresent> all = jdbc.sql("""
-                select a.rrn, a.kind, a.status, a.amount_cents, a.captured_cents, a.auth_code, m.mid, m.mcc, a.tid, a.bin, a.last4,
-                       m.mdr_bps, a.original_rrn, a.created_at, a.scheme
+                select a.rrn, a.kind, a.status, a.amount_cents, a.currency, a.captured_cents,
+                       a.billing_amount_cents, a.billing_currency, a.conversion_rate, a.auth_code,
+                       m.mid, m.mcc, a.tid, a.bin, a.last4, m.mdr_bps, a.original_rrn, a.created_at, a.scheme
                 from authorisations a join merchants m on m.id = a.merchant_id
                 where a.presented_file is null
                   and ((a.kind = 'PURCHASE' and a.status = 'CAPTURED') or (a.kind = 'REFUND' and a.status = 'APPROVED'))
@@ -121,7 +131,9 @@ public class AcquirerBooks {
         submitToMeridian(all.stream().filter(p -> "MERIDIAN".equals(p.scheme())).toList());
         List<ToPresent> due = all.stream().filter(p -> !"MERIDIAN".equals(p.scheme())).toList();
         List<ToRepresent> answers = jdbc.sql("""
-                select d.id as dispute_id, d.rrn, d.amount_cents, d.reason_code, a.auth_code, m.mid, m.mcc, a.tid, a.bin, a.last4
+                select d.id as dispute_id, d.rrn, d.amount_cents, d.currency, d.billing_amount_cents,
+                       d.billing_currency, d.conversion_rate, d.reason_code, a.auth_code, m.mid, m.mcc,
+                       a.tid, a.bin, a.last4
                 from disputes d join authorisations a on a.rrn = d.rrn join merchants m on m.id = d.merchant_id
                 where d.status = 'REPRESENTING' and d.representment_file is null""")
                 .query(ToRepresent.class).list();
@@ -132,13 +144,20 @@ public class AcquirerBooks {
         List<Record> records = new ArrayList<>();
         for (ToPresent p : due) {
             boolean sale = "PURCHASE".equals(p.kind());
+            long txAmount = sale ? p.capturedCents() : p.amountCents();
+            long billingAmount = resolveBilling(txAmount, p.amountCents(), p.billingAmountCents(), p.conversionRate());
+            String billingCur = p.billingCurrency() != null ? p.billingCurrency() : "840";
             records.add(new Record(sale ? Type.SALE : Type.CREDIT, props.institutionId(), "0", p.rrn(), p.authCode(),
-                    sale ? p.capturedCents() : p.amountCents(), "840", p.createdAt().atZone(ZoneOffset.UTC).toLocalDate(), p.mcc(),
-                    p.mid(), p.tid(), p.bin(), p.last4(), 0, null, p.originalRrn(), null));
+                    txAmount, p.currency(), p.createdAt().atZone(ZoneOffset.UTC).toLocalDate(), p.mcc(),
+                    p.mid(), p.tid(), p.bin(), p.last4(), 0, null, p.originalRrn(), null,
+                    billingAmount, billingCur, p.conversionRate(), 0));
         }
         for (ToRepresent r : answers) {
-            records.add(new Record(Type.REPRESENTMENT, props.institutionId(), "0", r.rrn(), r.authCode(), r.amountCents(), "840",
-                    today, r.mcc(), r.mid(), r.tid(), r.bin(), r.last4(), 0, r.reasonCode(), null, r.disputeId()));
+            long billingAmount = r.billingAmountCents() != null ? r.billingAmountCents() : r.amountCents();
+            String billingCur = r.billingCurrency() != null ? r.billingCurrency() : "840";
+            records.add(new Record(Type.REPRESENTMENT, props.institutionId(), "0", r.rrn(), r.authCode(), r.amountCents(),
+                    r.currency(), today, r.mcc(), r.mid(), r.tid(), r.bin(), r.last4(), 0, r.reasonCode(), null, r.disputeId(),
+                    billingAmount, billingCur, r.conversionRate(), 0));
         }
         String fileId = "RPA-" + System.currentTimeMillis();
         String file = ClearingFile.write(new ClearingFile.Header(fileId, props.institutionId(), "900001", today,
@@ -153,6 +172,7 @@ public class AcquirerBooks {
             String reason = rejected.get((sale ? "SALE" : "CREDIT") + ":" + p.rrn());
             long amount = sale ? p.capturedCents() : p.amountCents();
             long mdr = sale ? (amount * p.mdrBps() + 5_000) / 10_000 : 0;
+            String cur = p.currency();
             tx.executeWithoutResult(s -> {
                 jdbc.sql("update authorisations set presented_file = ?, presented_cents = ?, mdr_cents = ?, presentment_error = ? where rrn = ?")
                         .params(fileId, amount, mdr, reason, p.rrn()).update();
@@ -161,38 +181,46 @@ public class AcquirerBooks {
                 }
                 var journal = Ledger.journal("presented:" + p.rrn(), (sale ? "Sale " : "Refund ") + p.rrn() + " for " + p.mid());
                 if (sale) {
-                    // Railnet owes us the sale; we owe the merchant the sale less its fee, which is our income
-                    journal.move(amount - mdr, merchant(p.mid()), DUE_RAILNET).move(mdr, "income:mdr", DUE_RAILNET);
+                    journal.move(amount - mdr, account(merchant(p.mid()), cur), account(DUE_RAILNET, cur))
+                            .move(mdr, account("income:mdr", cur), account(DUE_RAILNET, cur));
                 } else {
-                    journal.move(amount, DUE_RAILNET, merchant(p.mid()));
+                    journal.move(amount, account(DUE_RAILNET, cur), account(merchant(p.mid()), cur));
                 }
                 ledger.post(journal);
             });
             trace.note(p.rrn(), Parties.ACQUIRER, Parties.RAILNET, reason == null
-                    ? "Presented for clearing: " + (sale ? "sale" : "refund") + " of " + dollars(amount) + (sale ? ", merchant fee " + dollars(mdr) : "")
+                    ? "Presented for clearing: " + (sale ? "sale" : "refund") + " of " + formatMoney(amount, cur)
+                    + (sale ? ", merchant fee " + formatMoney(mdr, cur) : "")
                     : "Presentment refused: " + reason, Map.of("file", fileId));
         }
         for (ToRepresent r : answers) {
             String reason = rejected.get("REPRESENTMENT:" + r.rrn());
+            String cur = r.currency();
             tx.executeWithoutResult(s -> {
                 jdbc.sql("update disputes set representment_file = ?, status = ?, updated_at = now() where id = ?")
                         .params(fileId, reason == null ? "WON" : "LOST", r.disputeId()).update();
                 if (reason == null) {
-                    // the money comes back from the issuer, and is the merchant's again
                     ledger.post(Ledger.journal("representment:" + r.disputeId(), "Dispute answered " + r.rrn())
-                            .move(r.amountCents(), merchant(r.mid()), DUE_RAILNET));
+                            .move(r.amountCents(), account(merchant(r.mid()), cur), account(DUE_RAILNET, cur)));
                     notify(Map.of("type", "dispute.won", "disputeId", r.disputeId(), "rrn", r.rrn(), "mid", r.mid(),
-                            "amountCents", r.amountCents(), "reasonCode", r.reasonCode()));
+                            "amountCents", r.amountCents(), "currency", alphaCurrency(cur), "reasonCode", r.reasonCode()));
                 }
             });
         }
         log.info("Clearing file {}: {} records, {} refused", fileId, records.size(), rejected.size());
     }
 
-    /**
-     * Meridian cards: the day's sales and refunds go to Meridian in the same file format. Meridian pays the merchant
-     * itself, so nothing is booked here: Railpay Acquiring only processes them.
-     */
+    private static long resolveBilling(long txAmount, long origTxAmount, Long origBilling, String rate) {
+        if (rate == null || rate.isBlank()) {
+            return txAmount;
+        }
+        if (origBilling != null && txAmount == origTxAmount) {
+            return origBilling;
+        }
+        return ConversionRate.convert(txAmount, rate);
+    }
+
+    /** Meridian cards: the day's sales and refunds go to Meridian, which pays the merchant itself. */
     void submitToMeridian(List<ToPresent> due) {
         if (due.isEmpty()) {
             return;
@@ -201,9 +229,13 @@ public class AcquirerBooks {
         List<Record> records = new ArrayList<>();
         for (ToPresent p : due) {
             boolean sale = "PURCHASE".equals(p.kind());
+            long txAmount = sale ? p.capturedCents() : p.amountCents();
+            long billingAmount = resolveBilling(txAmount, p.amountCents(), p.billingAmountCents(), p.conversionRate());
+            String billingCur = p.billingCurrency() != null ? p.billingCurrency() : "840";
             records.add(new Record(sale ? Type.SALE : Type.CREDIT, props.institutionId(), "390001", p.rrn(), p.authCode(),
-                    sale ? p.capturedCents() : p.amountCents(), "840", p.createdAt().atZone(ZoneOffset.UTC).toLocalDate(), p.mcc(),
-                    p.mid(), p.tid(), p.bin(), p.last4(), 0, null, p.originalRrn(), null));
+                    txAmount, p.currency(), p.createdAt().atZone(ZoneOffset.UTC).toLocalDate(), p.mcc(),
+                    p.mid(), p.tid(), p.bin(), p.last4(), 0, null, p.originalRrn(), null,
+                    billingAmount, billingCur, p.conversionRate(), 0));
         }
         String fileId = "RPA-M-" + System.currentTimeMillis();
         String file = ClearingFile.write(new ClearingFile.Header(fileId, props.institutionId(), "390001", today,
@@ -248,20 +280,24 @@ public class AcquirerBooks {
             return;
         }
         String id = r.disputeId() != null ? r.disputeId() : "dsp_" + r.rrn();
+        String cur = r.currency();
         boolean created = jdbc.sql("""
-                insert into disputes (id, rrn, merchant_id, amount_cents, reason_code, status)
-                values (?, ?, ?, ?, ?, 'NEEDS_RESPONSE') on conflict (id) do nothing""")
-                .params(id, r.rrn(), merchant.get().getKey(), r.amountCents(), r.reasonCode() == null ? "0000" : r.reasonCode())
+                insert into disputes (id, rrn, merchant_id, amount_cents, currency, billing_amount_cents,
+                                      billing_currency, conversion_rate, reason_code, status)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEEDS_RESPONSE') on conflict (id) do nothing""")
+                .params(id, r.rrn(), merchant.get().getKey(), r.amountCents(), cur, r.billingAmountCents(),
+                        r.effectiveBillingCurrency(), r.conversionRate(),
+                        r.reasonCode() == null ? "0000" : r.reasonCode())
                 .update() == 1;
         if (!created) {
             return;
         }
-        // Railnet takes the money back from us, and we take it back from the merchant
-        ledger.post(Ledger.journal("chargeback:" + id, "Chargeback " + r.rrn()).move(r.amountCents(), DUE_RAILNET,
-                merchant(merchant.get().getValue())));
+        ledger.post(Ledger.journal("chargeback:" + id, "Chargeback " + r.rrn())
+                .move(r.amountCents(), account(DUE_RAILNET, cur), account(merchant(merchant.get().getValue()), cur)));
         notify(Map.of("type", "dispute.created", "disputeId", id, "rrn", r.rrn(), "mid", merchant.get().getValue(),
-                "amountCents", r.amountCents(), "reasonCode", r.reasonCode() == null ? "0000" : r.reasonCode()));
-        trace.note(r.rrn(), Parties.ACQUIRER, Parties.GATEWAY, "Chargeback of " + dollars(r.amountCents()) + " (reason "
+                "amountCents", r.amountCents(), "currency", alphaCurrency(cur),
+                "reasonCode", r.reasonCode() == null ? "0000" : r.reasonCode()));
+        trace.note(r.rrn(), Parties.ACQUIRER, Parties.GATEWAY, "Chargeback of " + formatMoney(r.amountCents(), cur) + " (reason "
                 + r.reasonCode() + "): the merchant can answer it", Map.of("dispute", id));
     }
 
@@ -269,7 +305,11 @@ public class AcquirerBooks {
 
     record Item(String type, String acquirerId, String issuerId, String rrn, long amountCents, long interchangeCents, long feeCents) {}
 
-    record Report(String settlementId, LocalDate businessDate, String memberId, long netCents, List<Item> items) {}
+    record Report(String settlementId, LocalDate businessDate, String memberId, String currency, long netCents, List<Item> items) {
+        Report(String settlementId, LocalDate businessDate, String memberId, long netCents, List<Item> items) {
+            this(settlementId, businessDate, memberId, "840", netCents, items);
+        }
+    }
 
     public void collectSettlements() {
         String after = cursor("settlements").orElse(null);
@@ -286,12 +326,13 @@ public class AcquirerBooks {
 
     /** Interchange and Railnet's fee are ours to pay; what remains arrives, and leaves nothing due. */
     void book(Report report) {
+        String cur = report.currency() == null ? "840" : report.currency();
         long interchange = report.items().stream().filter(i -> "SALE".equals(i.type())).mapToLong(Item::interchangeCents).sum();
         long fees = report.items().stream().mapToLong(Item::feeCents).sum();
         boolean booked = ledger.post(Ledger.journal("stl:" + report.settlementId(), "Settlement " + report.settlementId())
-                .move(interchange, DUE_RAILNET, "expense:interchange")
-                .move(fees, DUE_RAILNET, "expense:scheme-fees")
-                .move(-report.netCents(), DUE_RAILNET, BANK));
+                .move(interchange, account(DUE_RAILNET, cur), account("expense:interchange", cur))
+                .move(fees, account(DUE_RAILNET, cur), account("expense:scheme-fees", cur))
+                .move(-report.netCents(), account(DUE_RAILNET, cur), account(BANK, cur)));
         if (!booked) {
             return;
         }
@@ -306,19 +347,21 @@ public class AcquirerBooks {
                 default -> { }
             }
         }
-        log.info("Settlement {}: Railpay Acquiring receives {} for {} records", report.settlementId(), dollars(-report.netCents()),
-                report.items().size());
+        log.info("Settlement {}: Railpay Acquiring receives {} for {} records", report.settlementId(),
+                formatMoney(-report.netCents(), cur), report.items().size());
     }
 
     // ---- payouts
 
-    public record Payout(String id, String mid, long amountCents, long salesCents, long refundsCents, long feesCents, long disputesCents) {}
+    public record Payout(String id, String mid, long amountCents, long salesCents, long refundsCents, long feesCents,
+                         long disputesCents, String currency) {}
 
     /** Pays each merchant what has settled since its last payout, if that is more than nothing. */
     public List<Payout> payOut() {
-        record Due(UUID merchantId, String mid, long sales, long refunds, long fees, long chargebacks, long representments) {}
+        record Due(UUID merchantId, String mid, String currency, long sales, long refunds, long fees, long chargebacks,
+                   long representments) {}
         List<Due> dues = jdbc.sql("""
-                select m.id, m.mid,
+                select m.id, m.mid, m.currency,
                   coalesce((select sum(presented_cents) from authorisations where merchant_id = m.id and kind = 'PURCHASE'
                             and settlement_id is not null and payout_id is null), 0),
                   coalesce((select sum(presented_cents) from authorisations where merchant_id = m.id and kind = 'REFUND'
@@ -330,41 +373,43 @@ public class AcquirerBooks {
                   coalesce((select sum(amount_cents) from disputes where merchant_id = m.id
                             and representment_settlement_id is not null and representment_payout_id is null), 0)
                 from merchants m""")
-                .query((rs, n) -> new Due(rs.getObject(1, UUID.class), rs.getString(2), rs.getLong(3), rs.getLong(4), rs.getLong(5),
-                        rs.getLong(6), rs.getLong(7)))
+                .query((rs, n) -> new Due(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
+                        rs.getLong(4), rs.getLong(5), rs.getLong(6), rs.getLong(7), rs.getLong(8)))
                 .list();
         List<Payout> paid = new ArrayList<>();
         for (Due d : dues) {
             long disputes = d.chargebacks() - d.representments();
             long amount = d.sales() - d.refunds() - d.fees() - disputes;
             if (amount <= 0) {
-                continue;   // nothing to pay, or the merchant owes: it waits for more sales
+                continue;
             }
+            String cur = d.currency();
             String id = "po_" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
             tx.executeWithoutResult(s -> {
                 jdbc.sql("""
-                        insert into payouts (id, merchant_id, amount_cents, sales_cents, refunds_cents, fees_cents, disputes_cents)
-                        values (?, ?, ?, ?, ?, ?, ?)""")
-                        .params(id, d.merchantId(), amount, d.sales(), d.refunds(), d.fees(), disputes).update();
+                        insert into payouts (id, merchant_id, amount_cents, sales_cents, refunds_cents, fees_cents, disputes_cents, currency)
+                        values (?, ?, ?, ?, ?, ?, ?, ?)""")
+                        .params(id, d.merchantId(), amount, d.sales(), d.refunds(), d.fees(), disputes, cur).update();
                 jdbc.sql("update authorisations set payout_id = ? where merchant_id = ? and settlement_id is not null and payout_id is null")
                         .params(id, d.merchantId()).update();
                 jdbc.sql("update disputes set chargeback_payout_id = ? where merchant_id = ? and chargeback_settlement_id is not null and chargeback_payout_id is null")
                         .params(id, d.merchantId()).update();
                 jdbc.sql("update disputes set representment_payout_id = ? where merchant_id = ? and representment_settlement_id is not null and representment_payout_id is null")
                         .params(id, d.merchantId()).update();
-                ledger.post(Ledger.journal("payout:" + id, "Payout to " + d.mid()).move(amount, BANK, merchant(d.mid())));
+                ledger.post(Ledger.journal("payout:" + id, "Payout to " + d.mid())
+                        .move(amount, account(BANK, cur), account(merchant(d.mid()), cur)));
                 notify(Map.of("type", "payout.paid", "payoutId", id, "mid", d.mid(), "amountCents", amount, "salesCents", d.sales(),
-                        "refundsCents", d.refunds(), "feesCents", d.fees(), "disputesCents", disputes));
+                        "refundsCents", d.refunds(), "feesCents", d.fees(), "disputesCents", disputes, "currency", cur));
             });
-            paid.add(new Payout(id, d.mid(), amount, d.sales(), d.refunds(), d.fees(), disputes));
-            log.info("Paid {} to merchant {}", dollars(amount), d.mid());
+            paid.add(new Payout(id, d.mid(), amount, d.sales(), d.refunds(), d.fees(), disputes, cur));
+            log.info("Paid {} to merchant {}", formatMoney(amount, cur), d.mid());
         }
         return paid;
     }
 
     // ---- disputes, as the merchant answers them
 
-    public record DisputeView(String id, String rrn, String mid, long amountCents, String reasonCode, String status) {}
+    public record DisputeView(String id, String rrn, String mid, long amountCents, String currency, String reasonCode, String status) {}
 
     public DisputeView answer(String disputeId, String evidence) {
         return tx.execute(s -> {
@@ -385,22 +430,23 @@ public class AcquirerBooks {
                 throw new ApiException(HttpStatus.CONFLICT, "already_answered", "this dispute was answered already");
             }
             jdbc.sql("update disputes set status = 'LOST', updated_at = now() where id = ?").param(disputeId).update();
-            notify(Map.of("type", "dispute.lost", "disputeId", disputeId, "rrn", d.rrn(), "mid", d.mid(), "amountCents", d.amountCents(),
-                    "reasonCode", d.reasonCode()));
+            notify(Map.of("type", "dispute.lost", "disputeId", disputeId, "rrn", d.rrn(), "mid", d.mid(),
+                    "amountCents", d.amountCents(), "currency", alphaCurrency(d.currency()), "reasonCode", d.reasonCode()));
             return dispute(disputeId);
         });
     }
 
     private DisputeView dispute(String id) {
         return jdbc.sql("""
-                select d.id, d.rrn, m.mid, d.amount_cents, d.reason_code, d.status from disputes d join merchants m on m.id = d.merchant_id
+                select d.id, d.rrn, m.mid, d.amount_cents, d.currency, d.reason_code, d.status
+                from disputes d join merchants m on m.id = d.merchant_id
                 where d.id = ?""")
                 .param(id).query(DisputeView.class).optional().orElseThrow(() -> ApiException.notFound("dispute " + id));
     }
 
     public List<Payout> payouts(String mid) {
         return jdbc.sql("""
-                select p.id, m.mid, p.amount_cents, p.sales_cents, p.refunds_cents, p.fees_cents, p.disputes_cents
+                select p.id, m.mid, p.amount_cents, p.sales_cents, p.refunds_cents, p.fees_cents, p.disputes_cents, p.currency
                 from payouts p join merchants m on m.id = p.merchant_id where m.mid = ? order by p.created_at desc limit 50""")
                 .param(mid).query(Payout.class).list();
     }
@@ -442,6 +488,13 @@ public class AcquirerBooks {
     private void setCursor(String name, String value) {
         jdbc.sql("insert into cursors (name, value) values (?, ?) on conflict (name) do update set value = excluded.value")
                 .params(name, value).update();
+    }
+
+    static String formatMoney(long cents, String currency) {
+        if (isInr(currency)) {
+            return (cents < 0 ? "-" : "") + String.format("Rs.%d.%02d", Math.abs(cents) / 100, Math.abs(cents) % 100);
+        }
+        return dollars(cents);
     }
 
     static String dollars(long cents) {

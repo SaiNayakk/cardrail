@@ -129,18 +129,28 @@ public class IssuerStore {
 
     public record NewAuthorisation(UUID cardId, UUID accountId, String acquirerId, String rrn, String stan, String mti,
                                    String kind, long amountCents, String currency, String mcc, String merchant,
-                                   String responseCode, String authCode, String decidedBy, String status, long holdCents) {}
+                                   String responseCode, String authCode, String decidedBy, String status, long holdCents,
+                                   long txAmountCents, String txCurrency, String conversionRate) {
+
+        public NewAuthorisation(UUID cardId, UUID accountId, String acquirerId, String rrn, String stan, String mti,
+                                String kind, long amountCents, String currency, String mcc, String merchant,
+                                String responseCode, String authCode, String decidedBy, String status, long holdCents) {
+            this(cardId, accountId, acquirerId, rrn, stan, mti, kind, amountCents, currency, mcc, merchant,
+                    responseCode, authCode, decidedBy, status, holdCents, amountCents, currency, null);
+        }
+    }
 
     /** Records the decision; false if the same request was recorded meanwhile (its first answer stands). */
     public boolean record(NewAuthorisation a) {
         return jdbc.sql("""
                 insert into authorisations (id, card_id, account_id, acquirer_id, rrn, stan, mti, kind, amount_cents, currency,
-                                            mcc, merchant, response_code, auth_code, decided_by, status, hold_cents)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                            mcc, merchant, response_code, auth_code, decided_by, status, hold_cents,
+                                            tx_amount_cents, tx_currency, conversion_rate)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 on conflict (acquirer_id, rrn) do nothing""")
                 .params(UUID.randomUUID(), a.cardId(), a.accountId(), a.acquirerId(), a.rrn(), a.stan(), a.mti(), a.kind(),
                         a.amountCents(), a.currency(), a.mcc(), a.merchant(), a.responseCode(), a.authCode(), a.decidedBy(),
-                        a.status(), a.holdCents())
+                        a.status(), a.holdCents(), a.txAmountCents(), a.txCurrency(), a.conversionRate())
                 .update() == 1;
     }
 }

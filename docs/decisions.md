@@ -230,3 +230,32 @@ afterwards (ADR-007).
 - A cell that can't see the other but is still running (a split) could be taken over while it serves. The takeover
   requires the other cell silent on both the home network and its public address, which makes that rare, not
   impossible.
+
+## ADR-016: Cross-border FX in Railnet, single-currency double-entry books, and hosted checkout sessions { #adr-016-cross-border-fx }
+
+**Decision.** Sprout is onboarded as an Indian brokerage merchant (`MCC 6211`, Bengaluru, country `IN`, settling in
+`INR`), while Kestrel Bank and Meridian cards are denominated in `USD`. Railnet performs deterministic simulated FX
+conversion (`network.fx.inr-per-usd`, default `85.00`; `network.fx.markup-bps`, default `200` bps = `2.00%`) at
+authorisation time:
+
+1. **ISO 8583 fields `4/49`, `6/51`, `10`.** Acquirers send `4` (transaction minor units in INR paise) and `49` (`356`).
+   Railnet populates `6` (cardholder billing cents in USD), `51` (`840`), and `10` (`n 8`: scale digit + 7 mantissa
+   digits, e.g. `70120000` for `0.0120000`), and echoes them unchanged on `0110` responses and `0400/0420` reversals.
+   Kestrel Bank and Meridian authorise, hold, and post `6/51` (USD), while Stand-In checks USD limits against field `6`.
+2. **Dual-currency clearing and single-currency books.** `ClearingFile` records widen from `160` to `195` characters to
+   carry billing amount (`12`), billing currency (`3`), conversion rate (`8`), and USD billing interchange (`12`) alongside
+   transaction amounts. Double-entry ledgers never mix currencies inside a journal: USD accounts keep their existing
+   names (`member:<id>`, `due:railnet`, `bank:operating`), while INR positions use `:INR` suffixes (`member:400101:INR`,
+   `due:railnet:INR`, `bank:operating:INR`, `merchant:<mid>:INR`). Railnet clears cross-border records with two balanced
+   journals per record bridged by `fx:position:USD` / `fx:position:INR` and `income:fx-markup`, and settles USD and INR
+   in separate per-currency settlement runs.
+3. **Hosted checkout sessions for redirect merchants.** Gateway `v3` adds `GET /v3/fx/quote`,
+   `POST /v3/checkout-sessions`, and `GET /v3/checkout-sessions/{id}`, backed by Vault `/hosted/checkout/{id}` wrapping
+   `/hosted/card-form` and issuer step-up before returning the customer browser to `returnUrl`.
+
+**Why.** Keeping each ledger journal single-currency preserves the `sum(postings) = 0` invariant without synthetic FX
+rounding plug entries inside a journal, leaves every existing USD reconciliation query untouched, and keeps FX markup
+explicit on both authorisation and refund/chargeback reversals.
+
+**Lost.** Only `USD` (`840`) and `INR` (`356`) are implemented; FX rates come from configuration rather than a live
+market feed and use the same rate snapshot across partial captures, refunds, and chargebacks.

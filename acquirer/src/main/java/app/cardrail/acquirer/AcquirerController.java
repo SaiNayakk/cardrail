@@ -72,16 +72,23 @@ class AcquirerController {
 
     record OnboardRequest(@NotBlank @Size(max = 60) String name, @Pattern(regexp = "[0-9]{4}") String mcc,
                           @NotBlank @Size(max = 40) String city, @Pattern(regexp = "[A-Z]{2}") String country,
-                          @Min(0) @Max(1000) Integer mdrBps) {}
+                          @Min(0) @Max(1000) Integer mdrBps, @Pattern(regexp = "[A-Z]{3}") String currency) {
 
-    record MerchantView(String mid, String name, String mcc, String city, String country, int mdrBps, String status,
-                        List<String> terminals) {}
+        OnboardRequest(String name, String mcc, String city, String country, Integer mdrBps) {
+            this(name, mcc, city, country, mdrBps, null);
+        }
+    }
+
+    record MerchantView(String mid, String name, String mcc, String city, String country, String currency, int mdrBps,
+                        String status, List<String> terminals) {}
 
     /** Signs a merchant up: a MID, and one e-commerce terminal to take online payments on. */
     @PostMapping("/internal/v1/merchants")
     @ResponseStatus(HttpStatus.CREATED)
     MerchantView onboard(@Valid @RequestBody OnboardRequest r) {
-        var merchant = store.createMerchant(r.name(), r.mcc(), r.city(), r.country() == null ? "US" : r.country(),
+        String country = r.country() == null ? "US" : r.country();
+        String currency = r.currency() != null ? r.currency() : ("IN".equals(country) ? "INR" : "USD");
+        var merchant = store.createMerchant(r.name(), r.mcc(), r.city(), country, currency,
                 r.mdrBps() == null ? 250 : r.mdrBps());
         store.createTerminal(merchant.id(), "ECOMMERCE");
         return view(merchant.mid());
@@ -94,7 +101,7 @@ class AcquirerController {
 
     private MerchantView view(String mid) {
         var m = store.merchant(mid).orElseThrow(() -> ApiException.notFound("merchant " + mid));
-        return new MerchantView(m.mid(), m.name(), m.mcc(), m.city(), m.country(), m.mdrBps(), m.status(),
+        return new MerchantView(m.mid(), m.name(), m.mcc(), m.city(), m.country(), m.currency(), m.mdrBps(), m.status(),
                 store.terminals(m.id()));
     }
 
@@ -121,13 +128,14 @@ class AcquirerController {
 
     record RefundRequest(@Pattern(regexp = "[A-Za-z0-9]{12}") String originalRrn, @NotBlank String mid,
                          @Pattern(regexp = "[0-9]{12,19}") String pan, @Pattern(regexp = "[0-9]{4}") String expiry,
-                         @Min(1) @Max(99_999_999_99L) long amountCents, @Pattern(regexp = "[A-Za-z0-9]{12}") String rrn) {}
+                         @Min(1) @Max(99_999_999_99L) long amountCents, @Pattern(regexp = "[A-Za-z0-9]{12}") String rrn,
+                         @Pattern(regexp = "[A-Z]{3}") String currency) {}
 
     /** A refund: an 0100 with processing code 20, approved by the issuer, cleared as a credit. */
     @PostMapping("/internal/v1/refunds")
     Authorising.Result refund(@Valid @RequestBody RefundRequest r) {
         var result = authorising.authorise(new Authorising.Request(r.mid(), null, r.pan(), r.expiry(), null, r.amountCents(),
-                "USD", r.rrn(), r.originalRrn()));
+                r.currency(), r.rrn(), r.originalRrn()));
         trace.note(r.rrn(), Parties.ACQUIRER, Parties.GATEWAY, "Refund " + result.status().toLowerCase()
                 + (result.responseCode() == null || "00".equals(result.responseCode()) ? "" : ": " + result.responseText()),
                 Map.of("status", result.status(), "refundOf", r.originalRrn()));

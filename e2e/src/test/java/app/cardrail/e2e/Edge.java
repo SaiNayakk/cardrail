@@ -35,6 +35,10 @@ final class Edge {
         return send(HttpRequest.newBuilder(URI.create(base + path)).GET(), Map.of());
     }
 
+    Response getWithHeaders(String path, Map<String, String> headers) {
+        return send(HttpRequest.newBuilder(URI.create(base + path)).GET(), headers);
+    }
+
     Response post(String path, Object body) {
         return post(path, body, Map.of());
     }

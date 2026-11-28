@@ -106,9 +106,19 @@ export function formatIsoField(fieldNum: string, rawValue: string): FormattedIso
   if (fieldNum === '4' || fieldNum === '6') {
     const dollars = formatIsoAmount(rawValue);
     formattedValue = `${rawValue} (${dollars})`;
+  } else if (fieldNum === '10') {
+    const clean = rawValue.trim();
+    if (/^[0-9]{8}$/.test(clean)) {
+      const scale = Number.parseInt(clean[0], 10);
+      const mantissa = Number.parseInt(clean.slice(1), 10);
+      formattedValue = `${clean} (${(mantissa / 10 ** scale).toFixed(scale)})`;
+    }
   } else if (fieldNum === '49' || fieldNum === '51') {
-    if (rawValue.trim() === '840') {
+    const code = rawValue.trim();
+    if (code === '840') {
       formattedValue = '840 (US dollar)';
+    } else if (code === '356') {
+      formattedValue = '356 (Indian rupee)';
     }
   } else if (fieldNum === '90') {
     split90 = splitField90(rawValue);

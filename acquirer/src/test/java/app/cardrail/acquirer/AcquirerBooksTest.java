@@ -178,6 +178,32 @@ class AcquirerBooksTest {
         assertThat(books.ledger().total()).isZero();
     }
 
+    @Test
+    void separatesInrMerchantBooksAndPayoutFromUsdBooks() {
+        String inrMid = controller.onboard(new AcquirerController.OnboardRequest(
+                "Sprout FX " + N.incrementAndGet(), "6211", "Bengaluru", "IN", 250, "INR")).mid();
+        String rrn = "I" + String.format("%011d", N.incrementAndGet());
+        authorising.authorise(new Authorising.Request(inrMid, null, "2860010000000012", "3012", null,
+                850_000, "INR", rrn, null));
+        reversing.capture(rrn, 850_000);
+
+        books.present();
+        assertThat(books.ledger().balance("merchant:" + inrMid + ":INR")).isEqualTo(-(850_000 - 21_250));
+        long dueInr = books.ledger().balance("due:railnet:INR");
+        assertThat(dueInr).isEqualTo(850_000);
+
+        tx.executeWithoutResult(s -> books.book(new AcquirerBooks.Report("stl_inr_" + N.incrementAndGet(), LocalDate.now(),
+                "400101", "356", -(dueInr - 2_210 - 1_105),
+                List.of(new AcquirerBooks.Item("SALE", "400101", "286001", rrn, 850_000, 2_210, 1_105)))));
+        assertThat(books.ledger().balance("due:railnet:INR")).isZero();
+
+        var payout = books.payOut().stream().filter(p -> p.mid().equals(inrMid)).findFirst().orElseThrow();
+        assertThat(payout.amountCents()).isEqualTo(850_000 - 21_250);
+        assertThat(payout.currency()).isEqualTo("INR");
+        assertThat(books.ledger().balance("merchant:" + inrMid + ":INR")).isZero();
+        assertThat(books.ledger().total()).isZero();
+    }
+
     private String merchant() {
         return controller.onboard(new AcquirerController.OnboardRequest("Books " + N.incrementAndGet(), "5999", "Austin", "US", null)).mid();
     }

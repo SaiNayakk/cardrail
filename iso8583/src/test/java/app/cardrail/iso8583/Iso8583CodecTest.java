@@ -125,6 +125,56 @@ class Iso8583CodecTest {
         assertThat(Framing.read(in)).isNull();
     }
 
+    /** Hand-computed bitmap and ASCII bytes for an INR transaction converted to USD billing. */
+    @Test
+    void encodesCrossBorderFields6And10And51ByteForByte() {
+        IsoMessage request = new IsoMessage("0100")
+                .set(2, "4111111111111111")
+                .set(3, "000000")
+                .set(4, "000000850000")
+                .set(6, "000000010200")
+                .set(10, "70120000")
+                .set(11, "000001")
+                .set(14, "2812")
+                .set(41, "TERM0001")
+                .set(49, "356")
+                .set(51, "840");
+
+        byte[] expectedRequest = concat(
+                ascii("0100"),
+                // bits: 2,3,4,6 | 10,11,14 | - | - | - | 41 | 49,51 | -
+                hex("746400000080A000"),
+                ascii("16" + "4111111111111111" + "000000" + "000000850000" + "000000010200"
+                        + "70120000" + "000001" + "2812" + "TERM0001" + "356" + "840"));
+
+        assertThat(codec.encode(request)).isEqualTo(expectedRequest);
+        assertThat(codec.decode(expectedRequest)).isEqualTo(request);
+
+        IsoMessage response = request.response("00");
+        byte[] expectedResponse = concat(
+                ascii("0110"),
+                // bits: 2,3,4,6 | 10,11 | - | - | 39 | 41 | 49,51 | -
+                hex("746000000280A000"),
+                ascii("16" + "4111111111111111" + "000000" + "000000850000" + "000000010200"
+                        + "70120000" + "000001" + "00" + "TERM0001" + "356" + "840"));
+
+        assertThat(codec.encode(response)).isEqualTo(expectedResponse);
+        assertThat(codec.decode(expectedResponse)).isEqualTo(response);
+        assertThat(response.get(6)).isEqualTo("000000010200");
+        assertThat(response.get(10)).isEqualTo("70120000");
+        assertThat(response.get(51)).isEqualTo("840");
+    }
+
+    @Test
+    void encodesAndDecodesField10ConversionRates() {
+        assertThat(ConversionRate.encode(new java.math.BigDecimal("0.012"))).isEqualTo("70120000");
+        assertThat(ConversionRate.decode("70120000")).isEqualByComparingTo("0.012");
+        assertThat(ConversionRate.convert(850_000, "70120000")).isEqualTo(10_200);
+        assertThat(ConversionRate.encode(new java.math.BigDecimal("1.25"))).isEqualTo("61250000");
+        assertThat(ConversionRate.decode("61250000")).isEqualByComparingTo("1.25");
+        assertThat(ConversionRate.convert(100, "70120000")).isEqualTo(1);
+    }
+
     private static byte[] ascii(String s) {
         return s.getBytes(StandardCharsets.US_ASCII);
     }

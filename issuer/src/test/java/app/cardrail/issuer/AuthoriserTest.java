@@ -178,6 +178,24 @@ class AuthoriserTest {
         assertThat(response.get(39)).isEqualTo("00");
     }
 
+    @Test
+    void authorisesConvertedCrossBorderTransactionUsingBillingField6And51() throws Exception {
+        var card = issuing.open("Cross-border", "DEBIT", 15_000, null);
+        IsoMessage fx = request(card.pan(), card.expiry(), card.cvv2(), 850_000)
+                .set(49, "356")
+                .set(6, "000000010200")
+                .set(10, "70120000")
+                .set(51, "840");
+
+        IsoMessage response = send(fx);
+
+        assertThat(response.get(39)).isEqualTo("00");
+        assertThat(response.get(6)).isEqualTo("000000010200");
+        assertThat(response.get(51)).isEqualTo("840");
+        // $102 held out of $150 balance -> $50 more exceeds available $48
+        assertThat(send(request(card.pan(), card.expiry(), card.cvv2(), 5_000)).get(39)).isEqualTo("51");
+    }
+
     private String code(String pan, String expiry, long cents) throws Exception {
         return send(request(pan, expiry, cvv(pan, expiry), cents)).get(39);
     }

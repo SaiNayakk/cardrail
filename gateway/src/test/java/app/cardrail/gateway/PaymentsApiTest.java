@@ -84,16 +84,50 @@ class PaymentsApiTest {
                 JsonNode body = JSON.readTree(ex.getRequestBody());
                 String pan = body.get("pan").asText();
                 String rrn = body.get("rrn").asText();
+                String currency = body.path("currency").asText("USD");
+                long amount = body.path("amountCents").asLong();
+                long billing = "INR".equalsIgnoreCase(currency) ? Math.max(1L, Math.round(amount * 0.012)) : amount;
+                String rate = "INR".equalsIgnoreCase(currency) ? "70120000" : null;
                 if (pan.endsWith("0061") && !body.has("authenticationValue")) {
-                    reply(ex, 200, Map.of("rrn", rrn, "stan", "000001", "status", "DECLINED", "responseCode", "1A",
-                            "responseText", "Cardholder authentication required"));
+                    var payload = new java.util.LinkedHashMap<String, Object>();
+                    payload.put("rrn", rrn);
+                    payload.put("stan", "000001");
+                    payload.put("status", "DECLINED");
+                    payload.put("responseCode", "1A");
+                    payload.put("responseText", "Cardholder authentication required");
+                    payload.put("billingAmountCents", billing);
+                    payload.put("billingCurrency", "USD");
+                    if (rate != null) payload.put("conversionRate", rate);
+                    reply(ex, 200, payload);
                 } else if (pan.endsWith("9997")) {
                     reply(ex, 200, Map.of("rrn", rrn, "stan", "000001", "status", "UNKNOWN", "responseText", "No answer from the network"));
                 } else if (pan.endsWith("0020")) {
                     reply(ex, 200, Map.of("rrn", rrn, "stan", "000001", "status", "DECLINED", "responseCode", "51", "responseText", "Insufficient funds"));
                 } else {
-                    reply(ex, 200, Map.of("rrn", rrn, "stan", "000001", "status", "APPROVED", "responseCode", "00", "responseText", "Approved", "authCode", "QWE123"));
+                    var payload = new java.util.LinkedHashMap<String, Object>();
+                    payload.put("rrn", rrn);
+                    payload.put("stan", "000001");
+                    payload.put("status", "APPROVED");
+                    payload.put("responseCode", "00");
+                    payload.put("responseText", "Approved");
+                    payload.put("authCode", "QWE123");
+                    payload.put("billingAmountCents", billing);
+                    payload.put("billingCurrency", "USD");
+                    if (rate != null) payload.put("conversionRate", rate);
+                    reply(ex, 200, payload);
                 }
+            });
+            fakes.createContext("/v1/fx/quote", ex -> {
+                String query = ex.getRequestURI().getQuery();
+                long amount = 850_000;
+                for (String part : query == null ? new String[0] : query.split("&")) {
+                    if (part.startsWith("amount=")) {
+                        amount = Long.parseLong(part.substring("amount=".length()));
+                    }
+                }
+                reply(ex, 200, Map.of("transactionAmount", amount, "transactionCurrency", "356",
+                        "billingAmount", Math.max(1L, Math.round(amount * 0.012)), "billingCurrency", "840",
+                        "conversionRate", "70120000", "baseInrPerUsd", 85.00, "markupBps", 200));
             });
             fakes.createContext("/internal/v1/disputes/", ex -> {
                 disputeAnswers.add(ex.getRequestURI().getPath());
@@ -429,6 +463,50 @@ class PaymentsApiTest {
         var euros = http.exchange("/v1/payments", HttpMethod.POST,
                 new HttpEntity<>(Map.of("amount", 100, "currency", "eur", "source", "tok_good"), headers(null)), String.class);
         assertThat(euros.getBody()).contains("unsupported_currency");
+    }
+
+    @Test
+    void v3SupportsIndianMerchantCheckoutSessionsAndConvertedPayments() throws Exception {
+        var created = merchants.create("Sprout", "6211", "Bengaluru", "IN", "INR",
+                "http://127.0.0.1:" + fakes.getAddress().getPort() + "/hooks", null, null, null);
+        HttpHeaders sproutHeaders = new HttpHeaders();
+        sproutHeaders.set("Authorization", "Bearer " + created.secretKey());
+
+        var quote = http.exchange("/v3/fx/quote?currency=inr&amount=850000", HttpMethod.GET,
+                new HttpEntity<>(sproutHeaders), String.class);
+        checkedV3("GET", "/fx/quote", quote);
+        assertThat(JSON.readTree(quote.getBody()).get("billingAmount").asLong()).isEqualTo(10_200);
+
+        sproutHeaders.set("Idempotency-Key", "cs-idem-1");
+        var sessionResp = http.exchange("/v3/checkout-sessions", HttpMethod.POST,
+                new HttpEntity<>(Map.of("amount", 850_000, "currency", "inr", "description", "Sprout wallet top-up",
+                        "clientReferenceId", "dep_1", "returnUrl", "https://sprout.example/money"), sproutHeaders),
+                String.class);
+        checkedV3("POST", "/checkout-sessions", sessionResp);
+        JsonNode session = JSON.readTree(sessionResp.getBody());
+        String csId = session.get("id").asText();
+        assertThat(csId).startsWith("cs_");
+        assertThat(session.get("url").asText()).isEqualTo("/hosted/checkout/" + csId);
+        assertThat(session.get("billingAmount").asLong()).isEqualTo(10_200);
+        assertThat(session.get("billingCurrency").asText()).isEqualTo("usd");
+
+        HttpHeaders internal = new HttpHeaders();
+        internal.set("X-Internal-Key", "test-internal-key-0123456789");
+        var paid = http.exchange("/internal/v1/checkout-sessions/" + csId + "/pay", HttpMethod.POST,
+                new HttpEntity<>(Map.of("token", "tok_good"), internal), String.class);
+        assertThat(paid.getStatusCode().value()).isEqualTo(200);
+        JsonNode paidJson = JSON.readTree(paid.getBody());
+        assertThat(paidJson.get("paymentStatus").asText()).isEqualTo("captured");
+        String payId = paidJson.get("payment").asText();
+
+        var paymentResp = http.exchange("/v3/payments/" + payId, HttpMethod.GET, new HttpEntity<>(sproutHeaders), String.class);
+        checkedV3("GET", "/payments/" + payId, paymentResp);
+        JsonNode payment = JSON.readTree(paymentResp.getBody());
+        assertThat(payment.get("currency").asText()).isEqualTo("inr");
+        assertThat(payment.get("billingAmount").asLong()).isEqualTo(10_200);
+        assertThat(payment.get("billingCurrency").asText()).isEqualTo("usd");
+        assertThat(payment.get("conversionRate").asText()).isEqualTo("70120000");
+        assertThat(payment.get("checkoutSessionId").asText()).isEqualTo(csId);
     }
 
     /** Every answer the merchant API gives must be what the published contract says. */

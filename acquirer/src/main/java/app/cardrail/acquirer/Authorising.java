@@ -49,7 +49,13 @@ public class Authorising {
         }
     }
 
-    public record Result(String rrn, String stan, String status, String responseCode, String responseText, String authCode) {}
+    public record Result(String rrn, String stan, String status, String responseCode, String responseText, String authCode,
+                         Long billingAmountCents, String billingCurrency, String conversionRate) {
+
+        public Result(String rrn, String stan, String status, String responseCode, String responseText, String authCode) {
+            this(rrn, stan, status, responseCode, responseText, authCode, null, null, null);
+        }
+    }
 
     private final AcquirerProperties props;
     private final AcquirerStore store;
@@ -75,8 +81,16 @@ public class Authorising {
         if (!store.terminalBelongs(tid, merchant.id())) {
             throw ApiException.invalid("unknown_terminal", "terminal " + tid + " isn't this merchant's");
         }
-        if (!"USD".equals(r.currency())) {
-            throw ApiException.invalid("unsupported_currency", "Railpay Acquiring takes payments in USD");
+        String alphaCurrency = r.currency() != null ? r.currency().toUpperCase() : merchant.currency();
+        String numericCurrency = switch (alphaCurrency) {
+            case "USD" -> "840";
+            case "INR" -> "356";
+            default -> throw ApiException.invalid("unsupported_currency",
+                    "Railpay Acquiring takes payments in USD or INR");
+        };
+        if (!alphaCurrency.equalsIgnoreCase(merchant.currency())) {
+            throw ApiException.invalid("unsupported_currency",
+                    "merchant " + merchant.mid() + " settles in " + merchant.currency());
         }
 
         ZonedDateTime now = ZonedDateTime.now(clock.withZone(ZoneOffset.UTC));
@@ -89,11 +103,14 @@ public class Authorising {
             if (!"CAPTURED".equals(original.status())) {
                 throw ApiException.invalid("not_captured", "only a captured payment can be refunded; void it instead");
             }
+            if (!numericCurrency.equals(original.currency())) {
+                throw ApiException.invalid("unsupported_currency", "refund currency must match the original payment");
+            }
             if (store.refundedCents(r.originalRrn()) + r.amountCents() > original.capturedCents()) {
                 throw ApiException.invalid("refund_too_large", "that would refund more than was captured");
             }
         }
-        if (!store.pending(merchant.id(), tid, r.rrn(), stan, transmitted, r.pan(), r.amountCents(), "840",
+        if (!store.pending(merchant.id(), tid, r.rrn(), stan, transmitted, r.pan(), r.amountCents(), numericCurrency,
                 r.refund() ? "REFUND" : "PURCHASE", r.originalRrn())) {
             throw new ApiException(HttpStatus.CONFLICT, "duplicate_reference", "reference " + r.rrn() + " was used before");
         }
@@ -127,7 +144,7 @@ public class Authorising {
                 .set(42, merchant.mid())
                 .set(43, nameAndLocation(merchant))
                 .set(48, Subelements.encode(field48))
-                .set(49, "840");
+                .set(49, numericCurrency);
 
         String scheme = NetworkLink.schemeOf(r.pan());
         trace.iso(r.rrn(), Parties.ACQUIRER, "MERIDIAN".equals(scheme) ? Parties.MERIDIAN : Parties.RAILNET, request);
@@ -135,8 +152,13 @@ public class Authorising {
             IsoMessage response = network.link(scheme).send(request, props.networkTimeout()).get();
             String code = response.get(39);
             String status = APPROVED.equals(code) ? "APPROVED" : "DECLINED";
-            store.answered(r.rrn(), code, response.get(38), status);
-            return new Result(r.rrn(), stan, status, code, ResponseCode.describe(code), response.get(38));
+            Long billingAmount = response.has(6) ? Long.parseLong(response.get(6)) : r.amountCents();
+            String billingNumeric = response.has(51) ? response.get(51) : numericCurrency;
+            String billingAlpha = "840".equals(billingNumeric) ? "USD" : ("356".equals(billingNumeric) ? "INR" : billingNumeric);
+            String conversionRate = response.get(10);
+            store.answered(r.rrn(), code, response.get(38), status, billingAmount, billingNumeric, conversionRate);
+            return new Result(r.rrn(), stan, status, code, ResponseCode.describe(code), response.get(38),
+                    billingAmount, billingAlpha, conversionRate);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
             boolean unknown = cause instanceof IsoTimeoutException;
