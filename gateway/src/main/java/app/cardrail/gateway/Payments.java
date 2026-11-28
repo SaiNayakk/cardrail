@@ -38,6 +38,7 @@ public class Payments {
     public record Payment(String id, String merchantId, long amountCents, String currency, String description, String status,
                           String cardBrand, String cardBin, String cardLast4, String rrn, String authCode, String responseCode,
                           String declineReason, boolean capture, long capturedCents, long refundedCents, String cardRef,
+                          Long billingAmountCents, String billingCurrency, String conversionRate, String checkoutSessionId,
                           Instant createdAt, Instant updatedAt) {}
 
     public record Refund(String id, String paymentId, long amountCents, String status, String rrn, String responseCode,
@@ -45,7 +46,8 @@ public class Payments {
 
     record Revealed(String pan, String expiry, String cvc, String cardRef) {}
 
-    record AcquirerResult(String rrn, String stan, String status, String responseCode, String responseText, String authCode) {}
+    record AcquirerResult(String rrn, String stan, String status, String responseCode, String responseText, String authCode,
+                          Long billingAmountCents, String billingCurrency, String conversionRate) {}
 
     record AcquirerOutcome(String rrn, String status) {}
 
@@ -53,7 +55,8 @@ public class Payments {
 
     private static final String PAYMENT = """
             select id, merchant_id, amount_cents, currency, description, status, card_brand, card_bin, card_last4, rrn,
-                   auth_code, response_code, decline_reason, capture, captured_cents, refunded_cents, card_ref, created_at, updated_at
+                   auth_code, response_code, decline_reason, capture, captured_cents, refunded_cents, card_ref,
+                   billing_amount_cents, billing_currency, conversion_rate, checkout_session_id, created_at, updated_at
             from payments""";
 
     private final JdbcClient jdbc;
@@ -76,35 +79,45 @@ public class Payments {
     }
 
     public Payment authorise(Merchant merchant, long amountCents, String currency, String token, String description, boolean capture) {
-        return authorise(merchant, amountCents, currency, token, description, capture, false);
+        return authorise(merchant, amountCents, currency, token, description, capture, false, null);
+    }
+
+    public Payment authorise(Merchant merchant, long amountCents, String currency, String token, String description, boolean capture,
+                             boolean stepUp) {
+        return authorise(merchant, amountCents, currency, token, description, capture, stepUp, null);
     }
 
     /**
-     * @param stepUp the caller can show the shopper a step-up challenge (API v3): if the card's bank asks for one, the
-     *               payment waits as REQUIRES_ACTION instead of being declined
+     * @param stepUp            the caller can show the shopper a step-up challenge (API v3): if the card's bank asks
+     *                          for one, the payment waits as REQUIRES_ACTION instead of being declined
+     * @param checkoutSessionId optional hosted checkout session id when initiated via {@code /v3/checkout-sessions}
      */
     public Payment authorise(Merchant merchant, long amountCents, String currency, String token, String description, boolean capture,
-                             boolean stepUp) {
-        if (!"usd".equalsIgnoreCase(currency)) {
-            throw ApiException.invalid("unsupported_currency", "Railpay takes payments in usd");
+                             boolean stepUp, String checkoutSessionId) {
+        String merchantCurrency = merchant.currency() == null ? "USD" : merchant.currency().toUpperCase();
+        String upper = currency == null ? "" : currency.toUpperCase();
+        if ((!"USD".equals(upper) && !"INR".equals(upper)) || !upper.equals(merchantCurrency)) {
+            throw ApiException.invalid("unsupported_currency",
+                    "Railpay takes payments in " + merchantCurrency.toLowerCase() + " for this merchant");
         }
         Revealed card = reveal(merchant, token);
         String rrn = nextRrn();
         String id = Keys.random("pay_", 20);
         jdbc.sql("""
                 insert into payments (id, merchant_id, amount_cents, currency, description, status, card_brand, card_bin, card_last4,
-                                      rrn, capture, card_ref)
-                values (?, ?, ?, 'USD', ?, 'PENDING', ?, ?, ?, ?, ?, ?)""")
-                .params(id, merchant.id(), amountCents, description, brand(card.pan()), card.pan().substring(0, 6),
-                        card.pan().substring(card.pan().length() - 4), rrn, capture, card.cardRef())
+                                      rrn, capture, card_ref, checkout_session_id)
+                values (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?)""")
+                .params(id, merchant.id(), amountCents, upper, description, brand(card.pan()), card.pan().substring(0, 6),
+                        card.pan().substring(card.pan().length() - 4), rrn, capture, card.cardRef(), checkoutSessionId)
                 .update();
-        trace.note(rrn, Parties.MERCHANT, Parties.GATEWAY, "Create a payment of " + dollars(amountCents),
+        trace.note(rrn, Parties.MERCHANT, Parties.GATEWAY, "Create a payment of " + formatMoney(amountCents, upper),
                 details("merchant", merchant.name(), "payment", id, "card", "**** " + card.pan().substring(card.pan().length() - 4),
                         "capture", capture ? "at once" : "later"));
 
-        Outcome outcome = send(merchant, id, rrn, card, amountCents, null, null);
+        Outcome outcome = send(merchant, id, rrn, card, amountCents, upper, null, null);
         if (stepUp && "DECLINED".equals(outcome.status()) && outcome.result() != null && "1A".equals(outcome.result().responseCode())) {
-            return startStepUp(merchant, id, rrn, card, amountCents);
+            long stepUpBilling = outcome.result().billingAmountCents() != null ? outcome.result().billingAmountCents() : amountCents;
+            return startStepUp(merchant, id, rrn, card, stepUpBilling, outcome.result());
         }
         return settle(merchant, id, capture, outcome);
     }
@@ -112,8 +125,8 @@ public class Payments {
     record Outcome(String status, String reason, AcquirerResult result) {}
 
     /** One authorisation through the acquirer, with the step-up proof when there is one. */
-    private Outcome send(Merchant merchant, String id, String rrn, Revealed card, long amountCents, String authenticationId,
-                         String authenticationValue) {
+    private Outcome send(Merchant merchant, String id, String rrn, Revealed card, long amountCents, String currency,
+                         String authenticationId, String authenticationValue) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("mid", merchant.acquirerMid());
         request.put("pan", card.pan());
@@ -122,13 +135,14 @@ public class Payments {
             request.put("cvv2", card.cvc());
         }
         request.put("amountCents", amountCents);
-        request.put("currency", "USD");
+        request.put("currency", currency);
         request.put("rrn", rrn);
         if (authenticationValue != null) {
             request.put("authenticationId", authenticationId);
             request.put("authenticationValue", authenticationValue);
         }
-        trace.note(rrn, Parties.GATEWAY, Parties.ACQUIRER, "Authorise " + dollars(amountCents) + (authenticationValue != null ? ", confirmed by the cardholder" : ""),
+        trace.note(rrn, Parties.GATEWAY, Parties.ACQUIRER,
+                "Authorise " + formatMoney(amountCents, currency) + (authenticationValue != null ? ", confirmed by the cardholder" : ""),
                 details("mid", merchant.acquirerMid(), "reference", rrn));
         try {
             AcquirerResult result = clients.acquirer().post().uri("/internal/v1/authorisations").body(request).retrieve().body(AcquirerResult.class);
@@ -141,7 +155,6 @@ public class Payments {
                     : "1A".equals(result.responseCode()) ? "The card's bank wants the cardholder to confirm this payment" : result.responseText();
             return new Outcome(status, reason, result);
         } catch (RestClientException e) {
-            // We don't know if the acquirer sent it on: money may be held. Never call it declined.
             log.warn("Payment {} ({}): no answer from the acquirer: {}", id, rrn, e.getMessage());
             return new Outcome("UNKNOWN", "No answer from the acquirer", null);
         }
@@ -152,10 +165,21 @@ public class Payments {
         AcquirerResult answered = outcome.result();
         tx.executeWithoutResult(s -> {
             jdbc.sql("""
-                    update payments set status = ?, auth_code = ?, response_code = ?, decline_reason = ?, updated_at = now()
+                    update payments
+                    set status = ?, auth_code = ?, response_code = ?, decline_reason = ?,
+                        billing_amount_cents = coalesce(?, billing_amount_cents),
+                        billing_currency = coalesce(?, billing_currency),
+                        conversion_rate = coalesce(?, conversion_rate),
+                        updated_at = now()
                     where id = ?""")
-                    .params(outcome.status(), answered == null ? null : answered.authCode(), answered == null ? null : answered.responseCode(),
-                            outcome.reason(), id)
+                    .params(outcome.status(),
+                            answered == null ? null : answered.authCode(),
+                            answered == null ? null : answered.responseCode(),
+                            outcome.reason(),
+                            answered == null ? null : answered.billingAmountCents(),
+                            answered == null ? null : answered.billingCurrency(),
+                            answered == null ? null : answered.conversionRate(),
+                            id)
                     .update();
             if (!"UNKNOWN".equals(outcome.status()) && !(capture && "AUTHORISED".equals(outcome.status()))) {
                 webhooks.emit(merchant, "payment." + outcome.status().toLowerCase(), view(merchant.id(), id));
@@ -174,22 +198,27 @@ public class Payments {
     record DirectoryResult(String id, String status, String value) {}
 
     /** The card's bank wants the cardholder to confirm: ask it, through Railnet's directory, and wait for the shopper. */
-    private Payment startStepUp(Merchant merchant, String id, String rrn, Revealed card, long amountCents) {
+    private Payment startStepUp(Merchant merchant, String id, String rrn, Revealed card, long billingCents, AcquirerResult result) {
         DirectoryStarted started;
         try {
             started = clients.directory().post().uri("/internal/v1/directory/authentications")
-                    .body(Map.of("pan", card.pan(), "expiry", card.expiry(), "amountCents", amountCents, "merchant", merchant.name(),
-                            "reference", rrn))
+                    .body(Map.of("pan", card.pan(), "expiry", card.expiry(), "amountCents", billingCents,
+                            "merchant", merchant.name(), "reference", rrn))
                     .retrieve().body(DirectoryStarted.class);
         } catch (RestClientException e) {
             log.warn("Payment {}: step-up couldn't be started: {}", id, e.getMessage());
-            return settle(merchant, id, false, new Outcome("DECLINED", "The card's bank wants the cardholder to confirm, and couldn't be reached",
-                    null));
+            return settle(merchant, id, false, new Outcome("DECLINED",
+                    "The card's bank wants the cardholder to confirm, and couldn't be reached", null));
         }
         jdbc.sql("""
                 update payments set status = 'REQUIRES_ACTION', authentication_issuer = ?, authentication_id = ?, challenge_path = ?,
-                       response_code = '1A', updated_at = now() where id = ?""")
-                .params(started.issuerId(), started.id(), started.challengePath(), id).update();
+                       response_code = '1A',
+                       billing_amount_cents = coalesce(?, billing_amount_cents),
+                       billing_currency = coalesce(?, billing_currency),
+                       conversion_rate = coalesce(?, conversion_rate),
+                       updated_at = now() where id = ?""")
+                .params(started.issuerId(), started.id(), started.challengePath(),
+                        result.billingAmountCents(), result.billingCurrency(), result.conversionRate(), id).update();
         trace.note(rrn, Parties.GATEWAY, Parties.MERCHANT, "The cardholder must confirm it: show them their bank's page", Map.of("payment", id));
         return byId(merchant.id(), id).orElseThrow();
     }
@@ -201,7 +230,7 @@ public class Payments {
     public Payment confirm(Merchant merchant, String id) {
         Payment payment = byId(merchant.id(), id).orElseThrow(() -> ApiException.notFound("payment " + id));
         if (!"REQUIRES_ACTION".equals(payment.status())) {
-            return payment;   // confirmed already, or never needed it: the same answer again
+            return payment;
         }
         record Step(String issuer, String authId) {}
         Step step = jdbc.sql("select authentication_issuer as issuer, authentication_id as auth_id from payments where id = ?").param(id).query(Step.class).single();
@@ -226,18 +255,19 @@ public class Payments {
             throw unavailable();
         }
         String rrn = nextRrn();
-        // claim the confirmation: two confirms at once must not authorise twice
         if (jdbc.sql("update payments set first_rrn = rrn, rrn = ?, status = 'PENDING', updated_at = now() where id = ? and status = 'REQUIRES_ACTION'")
                 .params(rrn, id).update() == 0) {
             return byId(merchant.id(), id).orElseThrow();
         }
-        trace.note(rrn, Parties.MERCHANT, Parties.GATEWAY, "The cardholder confirmed: authorise " + dollars(payment.amountCents()) + " again",
+        trace.note(rrn, Parties.MERCHANT, Parties.GATEWAY,
+                "The cardholder confirmed: authorise " + formatMoney(payment.amountCents(), payment.currency()) + " again",
                 details("payment", id, "firstAttempt", payment.rrn()));
-        return settle(merchant, id, payment.capture(), send(merchant, id, rrn, card, payment.amountCents(), step.authId(), result.value()));
+        return settle(merchant, id, payment.capture(),
+                send(merchant, id, rrn, card, payment.amountCents(), payment.currency(), step.authId(), result.value()));
     }
 
     /** Where the shopper confirms: the card's bank's page, for a payment waiting on step-up. */
-    public java.util.Optional<String> challengePath(String id) {
+    public Optional<String> challengePath(String id) {
         return jdbc.sql("select challenge_path from payments where id = ? and status = 'REQUIRES_ACTION'").param(id).query(String.class).optional();
     }
 
@@ -258,7 +288,7 @@ public class Payments {
         if (cents < 1 || cents > payment.amountCents()) {
             throw ApiException.invalid("capture_too_large", "a capture can't be more than was authorised");
         }
-        trace.note(payment.rrn(), Parties.GATEWAY, Parties.ACQUIRER, "Capture " + dollars(cents), Map.of());
+        trace.note(payment.rrn(), Parties.GATEWAY, Parties.ACQUIRER, "Capture " + formatMoney(cents, payment.currency()), Map.of());
         try {
             clients.acquirer().post().uri("/internal/v1/authorisations/{rrn}/capture", payment.rrn())
                     .body(Map.of("amountCents", cents)).retrieve().body(AcquirerOutcome.class);
@@ -273,7 +303,7 @@ public class Payments {
             webhooks.emit(merchant, "payment.captured", view(merchant.id(), id));
         });
         Payment captured = byId(merchant.id(), id).orElseThrow();
-        reply(captured, "Payment captured: " + dollars(cents));
+        reply(captured, "Payment captured: " + formatMoney(cents, payment.currency()));
         return captured;
     }
 
@@ -296,7 +326,6 @@ public class Payments {
         } catch (RestClientException e) {
             throw unavailable();
         }
-        // Reversed now, or owed and guaranteed: either way the hold will be released.
         tx.executeWithoutResult(s -> {
             jdbc.sql("update payments set status = 'VOIDED', updated_at = now() where id = ? and status = 'AUTHORISED'").param(id).update();
             webhooks.emit(merchant, "payment.voided", view(merchant.id(), id));
@@ -331,7 +360,8 @@ public class Payments {
             return p;
         });
         long cents = refundById(refundId).orElseThrow().amountCents();
-        trace.note(rrn, Parties.MERCHANT, Parties.GATEWAY, "Refund " + dollars(cents) + " of payment " + payment.rrn(),
+        trace.note(rrn, Parties.MERCHANT, Parties.GATEWAY,
+                "Refund " + formatMoney(cents, payment.currency()) + " of payment " + payment.rrn(),
                 details("payment", paymentId, "refund", refundId));
 
         Revealed card;
@@ -342,18 +372,17 @@ public class Payments {
             failRefund(merchant, refundId, null, "The card couldn't be found");
             throw unavailable();
         }
-        trace.note(rrn, Parties.GATEWAY, Parties.ACQUIRER, "Refund " + dollars(cents), details("refundOf", payment.rrn()));
+        trace.note(rrn, Parties.GATEWAY, Parties.ACQUIRER, "Refund " + formatMoney(cents, payment.currency()), details("refundOf", payment.rrn()));
         AcquirerResult result;
         try {
             result = clients.acquirer().post().uri("/internal/v1/refunds")
                     .body(Map.of("originalRrn", payment.rrn(), "mid", merchant.acquirerMid(), "pan", card.pan(), "expiry", card.expiry(),
-                            "amountCents", cents, "rrn", rrn))
+                            "amountCents", cents, "currency", payment.currency(), "rrn", rrn))
                     .retrieve().body(AcquirerResult.class);
         } catch (HttpClientErrorException e) {
             failRefund(merchant, refundId, null, "The acquirer refused the refund");
             return refundById(refundId).orElseThrow();
         } catch (RestClientException e) {
-            // The refund may still go through; it stays pending, and is never sent twice under another reference.
             log.warn("Refund {} ({}): no answer from the acquirer: {}", refundId, rrn, e.getMessage());
             return refundById(refundId).orElseThrow();
         }
@@ -381,10 +410,6 @@ public class Payments {
         });
     }
 
-    /**
-     * Payments whose outcome was unknown: the acquirer reverses each (0420) until the network hears it. Once it has,
-     * the payment is REVERSED: the shopper was not charged, and the merchant is told.
-     */
     @Scheduled(fixedDelayString = "${gateway.resolve-every:5s}", initialDelayString = "${gateway.resolve-every:5s}")
     public void resolveUnknown() {
         List<Payment> unknown = jdbc.sql(PAYMENT + " where status = 'UNKNOWN' order by updated_at limit 50").query(Payment.class).list();
@@ -402,13 +427,11 @@ public class Payments {
                     reply(byId(p.merchantId(), p.id()).orElseThrow(), "Payment reversed: the network didn't answer in time");
                 }
             } catch (HttpClientErrorException.NotFound e) {
-                // the acquirer never recorded it, so nothing was sent anywhere
                 jdbc.sql("update payments set status = 'FAILED', updated_at = now() where id = ? and status = 'UNKNOWN'").param(p.id()).update();
             } catch (RestClientException e) {
-                return;   // the acquirer is unreachable: try again next round
+                return;
             }
         }
-        // Refunds whose answer was lost: the acquirer knows how each ended.
         List<Refund> pending = jdbc.sql("""
                 select id, payment_id, amount_cents, status, rrn, response_code, failure_reason, created_at
                 from refunds where status = 'PENDING' and updated_at < now() - interval '10 seconds' order by created_at limit 50""")
@@ -498,10 +521,6 @@ public class Payments {
         return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "unavailable", "payments can't be taken right now; try again shortly");
     }
 
-    /**
-     * The retrieval reference: the last digit of the year, the day of the year, the hour, then a sequence.
-     * Twelve digits, like the references on a card statement, and unique for years.
-     */
     String nextRrn() {
         ZonedDateTime now = ZonedDateTime.now(clock.withZone(ZoneOffset.UTC));
         long n = jdbc.sql("select nextval('rrn_seq')").query(Long.class).single();
@@ -512,6 +531,13 @@ public class Payments {
         if (pan.startsWith("28600")) return "kestrel";
         if (pan.startsWith("39")) return "meridian";
         return "unknown";
+    }
+
+    static String formatMoney(long cents, String currency) {
+        if ("INR".equalsIgnoreCase(currency)) {
+            return String.format("Rs.%d.%02d", cents / 100, cents % 100);
+        }
+        return dollars(cents);
     }
 
     static String dollars(long cents) {

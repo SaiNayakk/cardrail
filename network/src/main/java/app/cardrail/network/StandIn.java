@@ -46,7 +46,7 @@ public class StandIn {
         if (request.has(14) && expired(request.get(14))) {
             return request.response(EXPIRED_CARD);
         }
-        long amount = Long.parseLong(request.get(4));
+        long amount = request.has(6) ? Long.parseLong(request.get(6)) : Long.parseLong(request.get(4));
         var used = store.standInToday(keys.panHash(request.get(2)));
         boolean withinLimits = amount <= limits.standInMaxCents()
                 && (limits.standInDailyCount() == null || used.count() < limits.standInDailyCount())

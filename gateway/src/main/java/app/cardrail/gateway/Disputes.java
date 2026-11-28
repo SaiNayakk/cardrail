@@ -27,33 +27,35 @@ public class Disputes {
 
     private static final Logger log = LoggerFactory.getLogger(Disputes.class);
 
-    public record Dispute(String id, String paymentId, String merchantId, long amountCents, String reasonCode, String status,
-                          String evidence, Instant createdAt) {}
+    public record Dispute(String id, String paymentId, String merchantId, long amountCents, String currency, String reasonCode,
+                          String status, String evidence, Instant createdAt) {}
 
     public record Payout(String id, String merchantId, long amountCents, long salesCents, long refundsCents, long feesCents,
-                         long disputesCents, Instant createdAt) {}
+                         long disputesCents, String currency, Instant createdAt) {}
 
-    public record DisputeView(String id, String object, String payment, long amount, String reason, String reasonCode,
-                              String status, Instant createdAt) {
+    public record DisputeView(String id, String object, String payment, long amount, String currency, String reason,
+                              String reasonCode, String status, Instant createdAt) {
 
         static DisputeView of(Dispute d) {
-            return new DisputeView(d.id(), "dispute", d.paymentId(), d.amountCents(), Disputes.reason(d.reasonCode()), d.reasonCode(),
-                    d.status().toLowerCase(), d.createdAt());
+            return new DisputeView(d.id(), "dispute", d.paymentId(), d.amountCents(),
+                    d.currency() == null ? "usd" : d.currency().toLowerCase(),
+                    Disputes.reason(d.reasonCode()), d.reasonCode(), d.status().toLowerCase(), d.createdAt());
         }
     }
 
-    public record PayoutView(String id, String object, long amount, long sales, long refunds, long fees, long disputes,
-                             Instant createdAt) {
+    public record PayoutView(String id, String object, long amount, String currency, long sales, long refunds, long fees,
+                             long disputes, Instant createdAt) {
 
         static PayoutView of(Payout p) {
-            return new PayoutView(p.id(), "payout", p.amountCents(), p.salesCents(), p.refundsCents(), p.feesCents(),
-                    p.disputesCents(), p.createdAt());
+            return new PayoutView(p.id(), "payout", p.amountCents(),
+                    p.currency() == null ? "usd" : p.currency().toLowerCase(),
+                    p.salesCents(), p.refundsCents(), p.feesCents(), p.disputesCents(), p.createdAt());
         }
     }
 
-    private static final String DISPUTE = "select id, payment_id, merchant_id, amount_cents, reason_code, status, evidence, created_at from disputes";
+    private static final String DISPUTE = "select id, payment_id, merchant_id, amount_cents, currency, reason_code, status, evidence, created_at from disputes";
     private static final String PAYOUT = """
-            select id, merchant_id, amount_cents, sales_cents, refunds_cents, fees_cents, disputes_cents, created_at from payouts""";
+            select id, merchant_id, amount_cents, sales_cents, refunds_cents, fees_cents, disputes_cents, currency, created_at from payouts""";
 
     private final JdbcClient jdbc;
     private final Clients clients;
@@ -90,11 +92,13 @@ public class Disputes {
                         log.warn("A chargeback for {} matches no payment", event.path("rrn").asText());
                         return;
                     }
+                    String currency = event.hasNonNull("currency") ? event.path("currency").asText().toUpperCase()
+                            : (m.currency() == null ? "USD" : m.currency());
                     if (jdbc.sql("""
-                            insert into disputes (id, payment_id, merchant_id, amount_cents, reason_code, status)
-                            values (?, ?, ?, ?, ?, 'NEEDS_RESPONSE') on conflict (id) do nothing""")
+                            insert into disputes (id, payment_id, merchant_id, amount_cents, currency, reason_code, status)
+                            values (?, ?, ?, ?, ?, ?, 'NEEDS_RESPONSE') on conflict (id) do nothing""")
                             .params(event.path("disputeId").asText(), paymentId, m.id(), event.path("amountCents").asLong(),
-                                    event.path("reasonCode").asText()).update() == 1) {
+                                    currency, event.path("reasonCode").asText()).update() == 1) {
                         webhooks.emit(m, "dispute.created", view(m.id(), event.path("disputeId").asText()));
                     }
                 }
@@ -106,12 +110,14 @@ public class Disputes {
                     }
                 }
                 case "payout.paid" -> {
+                    String currency = event.hasNonNull("currency") ? event.path("currency").asText().toUpperCase()
+                            : (m.currency() == null ? "USD" : m.currency());
                     if (jdbc.sql("""
-                            insert into payouts (id, merchant_id, amount_cents, sales_cents, refunds_cents, fees_cents, disputes_cents)
-                            values (?, ?, ?, ?, ?, ?, ?) on conflict (id) do nothing""")
+                            insert into payouts (id, merchant_id, amount_cents, sales_cents, refunds_cents, fees_cents, disputes_cents, currency)
+                            values (?, ?, ?, ?, ?, ?, ?, ?) on conflict (id) do nothing""")
                             .params(event.path("payoutId").asText(), m.id(), event.path("amountCents").asLong(),
                                     event.path("salesCents").asLong(), event.path("refundsCents").asLong(),
-                                    event.path("feesCents").asLong(), event.path("disputesCents").asLong()).update() == 1) {
+                                    event.path("feesCents").asLong(), event.path("disputesCents").asLong(), currency).update() == 1) {
                         webhooks.emit(m, "payout.paid", PayoutView.of(payout(event.path("payoutId").asText())));
                     }
                 }

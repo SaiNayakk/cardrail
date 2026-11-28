@@ -93,7 +93,7 @@ public class Authoriser {
             String authCode = authCode();
             store.record(new NewAuthorisation(card.id(), card.accountId(), request.get(32), request.get(37), request.get(11),
                     request.mti(), REFUND, amount.cents(), amount.currency(), request.get(18), merchant(request), APPROVED,
-                    authCode, "ISSUER", "APPROVED", 0));
+                    authCode, "ISSUER", "APPROVED", 0, txAmount(request, amount), txCurrency(request), request.get(10)));
             return first(request);
         }
 
@@ -116,7 +116,8 @@ public class Authoriser {
             String code = approved ? APPROVED : INSUFFICIENT_FUNDS;
             store.record(new NewAuthorisation(card.id(), account.id(), request.get(32), request.get(37), request.get(11),
                     request.mti(), PURCHASE, amount.cents(), amount.currency(), request.get(18), merchant(request), code,
-                    approved ? authCode() : null, "ISSUER", approved ? "APPROVED" : "DECLINED", approved ? amount.cents() : 0));
+                    approved ? authCode() : null, "ISSUER", approved ? "APPROVED" : "DECLINED", approved ? amount.cents() : 0,
+                    txAmount(request, amount), txCurrency(request), request.get(10)));
             return first(request);
         });
         store.annotate(request.get(32), request.get(37), verdict.score(), verdict.reasons(), authenticated);
@@ -145,7 +146,7 @@ public class Authoriser {
             boolean recorded = store.record(new NewAuthorisation(card.id(), card.accountId(), advice.get(32), advice.get(37),
                     advice.get(11), advice.mti(), PURCHASE, amount.cents(), amount.currency(), advice.get(18), merchant(advice),
                     approved ? APPROVED : advice.get(39), advice.get(38), "STAND_IN", approved ? "APPROVED" : "DECLINED",
-                    approved ? amount.cents() : 0));
+                    approved ? amount.cents() : 0, txAmount(advice, amount), txCurrency(advice), advice.get(10)));
             if (!recorded && approved) {
                 // We declined it, but our answer never reached the network, which approved it standing in.
                 // The network's answer is the one the merchant got: we are bound by it.
@@ -210,8 +211,17 @@ public class Authoriser {
     private IsoMessage decline(IsoMessage request, Card card, String kind, Amount amount, String code) {
         store.record(new NewAuthorisation(card == null ? null : card.id(), card == null ? null : card.accountId(),
                 request.get(32), request.get(37), request.get(11), request.mti(), kind, Math.max(amount.cents(), 0),
-                amount.currency(), request.get(18), merchant(request), code, null, "ISSUER", "DECLINED", 0));
+                amount.currency(), request.get(18), merchant(request), code, null, "ISSUER", "DECLINED", 0,
+                txAmount(request, amount), txCurrency(request), request.get(10)));
         return first(request);
+    }
+
+    private static long txAmount(IsoMessage request, Amount fallback) {
+        return request.has(4) ? Math.max(Long.parseLong(request.get(4)), 0) : Math.max(fallback.cents(), 0);
+    }
+
+    private static String txCurrency(IsoMessage request) {
+        return request.has(49) ? request.get(49) : USD;
     }
 
     /** The answer recorded for this request: ours, or the one a copy racing it got first. */

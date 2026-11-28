@@ -40,6 +40,9 @@ meridian:
   demo: ${CARDRAIL_DEMO:false}
   # how often Meridian pays its merchants what was submitted
   payout-every: ${MERIDIAN_PAYOUT_EVERY:5m}
+  fx:
+    inr-per-usd: ${MERIDIAN_FX_INR_PER_USD:${NETWORK_FX_INR_PER_USD:85.00}}
+    markup-bps: ${MERIDIAN_FX_MARKUP_BPS:${NETWORK_FX_MARKUP_BPS:200}}
 
 cardrail:
   internal-key: ${CARDRAIL_INTERNAL_KEY:}

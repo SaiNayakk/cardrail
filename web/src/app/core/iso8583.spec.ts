@@ -36,6 +36,13 @@ describe('ISO 8583 field formatting', () => {
     const f51 = formatIsoField('51', '840');
     expect(f51.name).toBe('Billing currency');
     expect(f51.formattedValue).toBe('840 (US dollar)');
+
+    const f49Inr = formatIsoField('49', '356');
+    expect(f49Inr.formattedValue).toBe('356 (Indian rupee)');
+
+    const f10 = formatIsoField('10', '70120000');
+    expect(f10.name).toBe('Conversion rate');
+    expect(f10.formattedValue).toBe('70120000 (0.0120000)');
   });
 
   it('falls back gracefully for unknown field numbers', () => {

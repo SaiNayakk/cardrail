@@ -64,7 +64,7 @@ public final class IsoMessage {
     /** A response that echoes the fields the standard says a response carries back unchanged. */
     public IsoMessage response(String responseCode) {
         IsoMessage response = new IsoMessage(responseMti());
-        for (int field : new int[] {2, 3, 4, 7, 11, 12, 13, 32, 37, 41, 42, 49, 70}) {
+        for (int field : new int[] {2, 3, 4, 6, 7, 10, 11, 12, 13, 32, 37, 41, 42, 49, 51, 70}) {
             if (has(field)) {
                 response.set(field, get(field));
             }

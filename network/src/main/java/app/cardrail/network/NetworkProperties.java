@@ -2,6 +2,7 @@ package app.cardrail.network;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.Map;
 
@@ -10,6 +11,7 @@ import java.util.Map;
  * @param key           32 bytes (base64): encrypts the advices it stores, and keys the card hashes stand-in limits use
  * @param echoEvery     how often each issuer is asked "are you there" (0800, code 301)
  * @param issuers       where each issuer listens, and what Railnet may approve for it when it can't answer
+ * @param fx            cross-border FX rate and markup configuration
  */
 @ConfigurationProperties("network")
 public record NetworkProperties(
@@ -21,7 +23,17 @@ public record NetworkProperties(
         String key,
         Map<String, Endpoint> issuers,
         String traceUrl,
-        String internalKey) {
+        String internalKey,
+        Fx fx) {
+
+    public record Fx(BigDecimal inrPerUsd, int markupBps) {}
+
+    public Fx effectiveFx() {
+        BigDecimal rate = fx != null && fx.inrPerUsd() != null && fx.inrPerUsd().signum() > 0
+                ? fx.inrPerUsd() : new BigDecimal("85.00");
+        int markup = fx != null && fx.markupBps() >= 0 ? fx.markupBps() : 200;
+        return new Fx(rate, markup);
+    }
 
     /**
      * @param standInMaxCents     the most one stand-in approval may be for

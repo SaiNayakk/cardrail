@@ -19,12 +19,14 @@ class NetworkController {
     private final Settlement settlement;
     private final Ledger ledger;
     private final Directory directory;
+    private final FxRates fx;
 
-    NetworkController(Routing routing, Clearing clearing, Settlement settlement, Directory directory, JdbcClient jdbc) {
+    NetworkController(Routing routing, Clearing clearing, Settlement settlement, Directory directory, FxRates fx, JdbcClient jdbc) {
         this.routing = routing;
         this.clearing = clearing;
         this.settlement = settlement;
         this.directory = directory;
+        this.fx = fx;
         this.ledger = new Ledger(jdbc);
     }
 
@@ -83,5 +85,19 @@ class NetworkController {
     @GetMapping("/v1/bin-ranges")
     List<Routing.Range> binRanges() {
         return routing.ranges();
+    }
+
+    /** Deterministic cross-border FX quote (e.g. INR -> USD cardholder billing). */
+    @GetMapping("/v1/fx/quote")
+    FxRates.Quote quote(@RequestParam(defaultValue = "356") String currency, @RequestParam long amount) {
+        String numeric = switch (currency.toUpperCase()) {
+            case "INR", "356" -> FxRates.INR;
+            case "USD", "840" -> FxRates.USD;
+            default -> throw app.cardrail.common.ApiException.invalid("unsupported_currency", "unsupported currency: " + currency);
+        };
+        if (amount <= 0) {
+            throw app.cardrail.common.ApiException.invalid("invalid_amount", "amount must be positive");
+        }
+        return fx.quote(numeric, amount);
     }
 }

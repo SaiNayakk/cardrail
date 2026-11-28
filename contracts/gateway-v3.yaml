@@ -267,6 +267,67 @@ paths:
                 $ref: '#/components/schemas/Payment'
         '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+  /fx/quote:
+    get:
+      operationId: getFxQuote
+      summary: Deterministic simulated FX quote for cross-border payments
+      parameters:
+        - name: currency
+          in: query
+          required: false
+          schema: { type: string, enum: [inr, usd], default: inr }
+        - name: amount
+          in: query
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 99999999 }
+      responses:
+        '200':
+          description: The FX quote
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FxQuote' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /checkout-sessions:
+    post:
+      operationId: createCheckoutSession
+      summary: Create a hosted card-form checkout session for a customer redirect flow
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateCheckoutSession' }
+      responses:
+        '201':
+          description: The checkout session with the hosted card form URL
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CheckoutSession' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /checkout-sessions/{id}:
+    get:
+      operationId: getCheckoutSession
+      summary: Retrieve a hosted checkout session and its payment outcome
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: '^cs_' }
+      responses:
+        '200':
+          description: The checkout session
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CheckoutSession' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
 webhooks:
   event:
     post:
@@ -324,7 +385,7 @@ components:
           description: In the smallest unit of the currency (cents)
         currency:
           type: string
-          enum: [usd]
+          enum: [usd, inr]
         source:
           type: string
           pattern: '^tok_'
@@ -377,6 +438,10 @@ components:
           properties:
             type: { const: authenticate }
             url: { type: string, description: "The card's bank's page; add ?origin=<your page's origin> to be told when it's done" }
+        billingAmount: { type: integer, description: Cardholder billing amount in minor units when converted }
+        billingCurrency: { type: string, description: Cardholder billing currency (3-letter ISO code, lowercase) }
+        conversionRate: { type: string, description: ISO 8583 field 10 conversion rate }
+        checkoutSessionId: { type: string }
         createdAt: { type: string, format: date-time }
     Refund:
       type: object
@@ -415,6 +480,7 @@ components:
         object: { const: dispute }
         payment: { type: string, pattern: '^pay_' }
         amount: { type: integer }
+        currency: { type: string }
         reason: { type: string, description: The reason in plain words }
         reasonCode: { type: string, description: 'The network reason code: 1040 fraud, 1310 not received, 1330 not as described, 1240 charged twice' }
         status:
@@ -432,7 +498,51 @@ components:
         refunds: { type: integer }
         fees: { type: integer, description: The merchant discount (MDR) on the sales }
         disputes: { type: integer, description: Chargebacks less those you won back }
+        currency: { type: string }
         createdAt: { type: string, format: date-time }
+    FxQuote:
+      type: object
+      required: [transactionAmount, transactionCurrency, billingAmount, billingCurrency]
+      properties:
+        transactionAmount: { type: integer }
+        transactionCurrency: { type: string }
+        billingAmount: { type: integer }
+        billingCurrency: { type: string }
+        conversionRate: { type: string }
+        baseInrPerUsd: { type: number }
+        markupBps: { type: integer }
+    CreateCheckoutSession:
+      type: object
+      additionalProperties: false
+      required: [amount, currency, returnUrl]
+      properties:
+        amount: { type: integer, minimum: 1, maximum: 99999999 }
+        currency: { type: string, enum: [usd, inr] }
+        description: { type: string, maxLength: 200 }
+        clientReferenceId: { type: string, maxLength: 100 }
+        returnUrl: { type: string, minLength: 1, maxLength: 500 }
+        cancelUrl: { type: string, maxLength: 500 }
+    CheckoutSession:
+      type: object
+      required: [id, object, status, amount, currency, billingAmount, billingCurrency, url, returnUrl, createdAt, expiresAt]
+      properties:
+        id: { type: string, pattern: '^cs_' }
+        object: { const: checkout_session }
+        status: { type: string, enum: [open, complete, expired] }
+        amount: { type: integer }
+        currency: { type: string }
+        billingAmount: { type: integer }
+        billingCurrency: { type: string }
+        conversionRate: { type: string }
+        description: { type: string }
+        clientReferenceId: { type: string }
+        url: { type: string }
+        returnUrl: { type: string }
+        cancelUrl: { type: string }
+        payment: { type: string }
+        paymentStatus: { type: string }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
     Problem:
       type: object
       required: [status, code, detail]

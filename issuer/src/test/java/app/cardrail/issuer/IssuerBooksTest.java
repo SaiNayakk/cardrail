@@ -116,6 +116,25 @@ class IssuerBooksTest {
         assertThat(books.ledger().total()).isZero();
     }
 
+    @Test
+    void crossBorderPurchasePostsUsdBillingAmountAndBalances() {
+        var card = issuing.open("FX Books", "DEBIT", 20_000, null);
+        String rrn = String.format("B%011d", N.incrementAndGet());
+        IsoMessage response = authoriser.authorise(new IsoMessage("0100").set(2, card.pan()).set(3, "000000")
+                .set(4, "000000850000").set(6, "000000010200").set(10, "70120000")
+                .set(7, "1102093015").set(11, "000001").set(14, card.expiry())
+                .set(18, "6211").set(32, "400101").set(37, rrn).set(49, "356").set(51, "840"));
+        assertThat(response.get(39)).isEqualTo("00");
+
+        post(new Record(Type.SALE, "400101", "286001", rrn, response.get(38), 850_000, "356", LocalDate.now(),
+                "6211", "RPA000000000002", "W0000002", "286001", "0012", 2_210, null, null, null,
+                10_200, "840", "70120000", 26));
+
+        assertThat(balance(card.accountId())).isEqualTo(9_800);
+        assertThat(books.ledger().balance("income:interchange")).isEqualTo(-26);
+        assertThat(books.ledger().total()).isZero();
+    }
+
     private String approve(CardIssuing.IssuedCard card, long cents) {
         String rrn = String.format("B%011d", N.incrementAndGet());
         IsoMessage response = authoriser.authorise(new IsoMessage("0100").set(2, card.pan()).set(3, "000000")

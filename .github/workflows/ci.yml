@@ -144,7 +144,7 @@ jobs:
       - name: Create pre-prod
         run: docker compose -f preprod/docker-compose.yml up -d --build --wait --wait-timeout 300
       - name: End-to-end tests
-        run: ./mvnw -B -pl e2e test -De2e.baseUrl=http://127.0.0.1:8280 -Dtest='AuthorisationJourneyTest,ClearingJourneyTest,CardholderJourneyTest,ClosedLoopJourneyTest'
+        run: ./mvnw -B -pl e2e test -De2e.baseUrl=http://127.0.0.1:8280 -Dtest='AuthorisationJourneyTest,ClearingJourneyTest,CardholderJourneyTest,ClosedLoopJourneyTest,SproutCrossBorderJourneyTest'
       - name: Chaos experiments
         run: ./mvnw -B -pl e2e test -De2e.baseUrl=http://127.0.0.1:8280 -De2e.chaos=${{ github.workspace }}/preprod/docker-compose.yml -Dtest='ChaosTest' -Dsurefire.reportNameSuffix=chaos
       - name: Performance (PERF-01)
@@ -189,7 +189,7 @@ jobs:
       - name: Create two cells
         run: docker compose -f preprod/two-cells-compose.yml up -d --build --wait --wait-timeout 300
       - name: End-to-end tests across the cells
-        run: ./mvnw -B -pl e2e test -De2e.baseUrl=http://127.0.0.1:8280 -Dtest='AuthorisationJourneyTest,ClearingJourneyTest,CardholderJourneyTest,ClosedLoopJourneyTest' -Dsurefire.reportNameSuffix=two-cells
+        run: ./mvnw -B -pl e2e test -De2e.baseUrl=http://127.0.0.1:8280 -Dtest='AuthorisationJourneyTest,ClearingJourneyTest,CardholderJourneyTest,ClosedLoopJourneyTest,SproutCrossBorderJourneyTest' -Dsurefire.reportNameSuffix=two-cells
       - name: Replication and takeover
         run: ./mvnw -B -pl e2e test -De2e.baseUrl=http://127.0.0.1:8280 -De2e.twoCells=${{ github.workspace }}/preprod/two-cells-compose.yml -Dtest='TwoCellsTest' -Dsurefire.reportNameSuffix=takeover
       - name: Memory each cell used

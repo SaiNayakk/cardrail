@@ -146,7 +146,7 @@ public class Reversing {
     IsoMessage reversal(String mti, Authorisation auth) {
         var merchant = store.merchant(auth.merchantId()).orElseThrow();
         String now = ZonedDateTime.now(clock.withZone(ZoneOffset.UTC)).format(FIELD_7);
-        return new IsoMessage(mti)
+        IsoMessage rev = new IsoMessage(mti)
                 .set(3, "REFUND".equals(auth.kind()) ? "200000" : "000000")
                 .set(4, String.format("%012d", auth.amountCents()))
                 .set(7, now)
@@ -155,8 +155,14 @@ public class Reversing {
                 .set(37, auth.rrn())
                 .set(41, auth.tid())
                 .set(42, merchant.mid())
-                .set(49, "840")
+                .set(49, auth.currency() == null ? "840" : auth.currency())
                 .set(90, "0100" + auth.stan() + auth.transmitted() + String.format("%011d", Long.parseLong(props.institutionId()))
                         + "0".repeat(11));
+        if (auth.conversionRate() != null && auth.billingAmountCents() != null) {
+            rev.set(6, String.format("%012d", auth.billingAmountCents()))
+                    .set(10, auth.conversionRate())
+                    .set(51, auth.billingCurrency() == null ? "840" : auth.billingCurrency());
+        }
+        return rev;
     }
 }

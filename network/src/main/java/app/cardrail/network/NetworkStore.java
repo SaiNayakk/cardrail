@@ -15,7 +15,8 @@ public class NetworkStore {
 
     public record Answer(String responseCode, String authCode) {}
 
-    public record Original(String issuerId, String acquirerStan, String decidedBy, String responseCode, Instant reversedAt) {}
+    public record Original(String issuerId, String acquirerStan, String decidedBy, String responseCode, Instant reversedAt,
+                           Long billingAmountCents, String billingCurrency, String conversionRate) {}
 
     public record Advice(long id, String issuerId, String acquirerId, String rrn, String mti, byte[] message, int attempts) {}
 
@@ -30,13 +31,22 @@ public class NetworkStore {
     /** Records a request as it arrives; false if the acquirer sent it before. */
     public boolean requested(String acquirerId, String rrn, String acquirerStan, String issuerId, String networkStan,
                              String pan, byte[] panHash, String mti, long amountCents, String currency) {
+        return requested(acquirerId, rrn, acquirerStan, issuerId, networkStan, pan, panHash, mti, amountCents, currency,
+                amountCents, currency, null);
+    }
+
+    /** Records a request (including cardholder billing amounts and conversion rate) as it arrives. */
+    public boolean requested(String acquirerId, String rrn, String acquirerStan, String issuerId, String networkStan,
+                             String pan, byte[] panHash, String mti, long amountCents, String currency,
+                             long billingAmountCents, String billingCurrency, String conversionRate) {
         return jdbc.sql("""
                 insert into authorisations (id, acquirer_id, rrn, acquirer_stan, issuer_id, network_stan, bin, last4, pan_hash,
-                                            mti, amount_cents, currency)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                            mti, amount_cents, currency, billing_amount_cents, billing_currency, conversion_rate)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 on conflict (acquirer_id, rrn, acquirer_stan) do nothing""")
                 .params(UUID.randomUUID(), acquirerId, rrn, acquirerStan, issuerId, networkStan, pan.substring(0, 6),
-                        pan.substring(pan.length() - 4), panHash, mti, amountCents, currency)
+                        pan.substring(pan.length() - 4), panHash, mti, amountCents, currency,
+                        billingAmountCents, billingCurrency, conversionRate)
                 .update() == 1;
     }
 
@@ -58,7 +68,9 @@ public class NetworkStore {
     /** The authorisation a reversal refers to: the acquirer's, by its reference. */
     public Optional<Original> original(String acquirerId, String rrn) {
         return jdbc.sql("""
-                select issuer_id, acquirer_stan, decided_by, response_code, reversed_at from authorisations
+                select issuer_id, acquirer_stan, decided_by, response_code, reversed_at,
+                       billing_amount_cents, billing_currency, conversion_rate
+                from authorisations
                 where acquirer_id = ? and rrn = ? and mti in ('0100', '0200') order by requested_at limit 1""")
                 .params(acquirerId, rrn).query(Original.class).optional();
     }
@@ -81,11 +93,11 @@ public class NetworkStore {
                 .params(acquirerId, rrn).update();
     }
 
-    /** How much stand-in has approved for this card today (UTC). */
+    /** How much stand-in has approved for this card today (UTC), in USD billing cents. */
     public StandInUse standInToday(byte[] panHash) {
         var since = LocalDate.now(ZoneOffset.UTC).atStartOfDay().toInstant(ZoneOffset.UTC);
         return jdbc.sql("""
-                select count(*)::int, coalesce(sum(amount_cents), 0) from authorisations
+                select count(*)::int, coalesce(sum(coalesce(billing_amount_cents, amount_cents)), 0) from authorisations
                 where pan_hash = ? and decided_by = 'STAND_IN' and response_code = '00' and requested_at >= ?""")
                 .params(panHash, java.sql.Timestamp.from(since))
                 .query((rs, n) -> new StandInUse(rs.getInt(1), rs.getLong(2))).single();

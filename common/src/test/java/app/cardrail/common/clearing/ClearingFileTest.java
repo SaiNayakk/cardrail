@@ -24,7 +24,7 @@ class ClearingFileTest {
         String file = ClearingFile.write(HEADER, List.of(SALE));
         String[] lines = file.split("\n");
 
-        assertThat(lines).hasSize(3).allSatisfy(line -> assertThat(line).hasSize(160));
+        assertThat(lines).hasSize(3).allSatisfy(line -> assertThat(line).hasSize(195));
         assertThat(lines[0]).startsWith("H0ACQ-20261102-0001   00000400101000009000012026110220261102183005");
         // type, acquirer, issuer, RRN, auth code, amount, currency, date, MCC, merchant, terminal, BIN, last four, interchange
         assertThat(lines[1]).startsWith("05" + "00000400101" + "00000286001" + "630612000123" + "QWE123" + "000000001999" + "840"
@@ -57,7 +57,18 @@ class ClearingFileTest {
         assertThatThrownBy(() -> ClearingFile.parse(noTrailer)).hasMessageContaining("isn't a trailer");
 
         String shortLine = file.replaceFirst("\n05", "\n05X");
-        assertThatThrownBy(() -> ClearingFile.parse(shortLine)).hasMessageContaining("characters, not 160");
+        assertThatThrownBy(() -> ClearingFile.parse(shortLine)).hasMessageContaining("characters, not 195");
+    }
+
+    @Test
+    void preservesCrossBorderAmountsAndRateThroughRoundTrip() {
+        Record fxSale = new Record(Type.SALE, "400101", "286001", "630612000125", "XYZ789", 850_000, "356",
+                LocalDate.of(2026, 11, 2), "6211", "RPA000000000002", "W0000002", "286001", "0012",
+                1_751, null, null, null, 10_200, "840", "70120000", 206);
+
+        var parsed = ClearingFile.parse(ClearingFile.write(HEADER, List.of(fxSale)));
+
+        assertThat(parsed.records()).containsExactly(fxSale);
     }
 
     @Test

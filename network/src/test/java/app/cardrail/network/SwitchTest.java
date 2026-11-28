@@ -235,6 +235,22 @@ class SwitchTest {
         assertThat(send(echo).mti()).isEqualTo("0810");
     }
 
+    @Test
+    void populatesCrossBorderBillingFields6And10And51ForInrTransactions() throws Exception {
+        IsoMessage inr = request(CARD, 850_000).set(49, "356");
+
+        IsoMessage response = send(inr);
+
+        assertThat(response.get(39)).isEqualTo("00");
+        assertThat(response.get(4)).isEqualTo("000000850000");
+        assertThat(response.get(49)).isEqualTo("356");
+        assertThat(response.get(6)).isEqualTo("000000010200");
+        assertThat(response.get(10)).isEqualTo("70120000");
+        assertThat(response.get(51)).isEqualTo("840");
+        assertThat(seen("0100").getLast().get(6)).isEqualTo("000000010200");
+        assertThat(seen("0100").getLast().get(51)).isEqualTo("840");
+    }
+
     private List<IsoMessage> seen(String mti) {
         return seenByIssuer.stream().filter(m -> m.mti().equals(mti)).toList();
     }

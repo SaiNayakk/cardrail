@@ -120,10 +120,46 @@ class ClearingTest {
         assertThatThrownBy(() -> clearing.receive(file("999999"))).hasMessageContaining("isn't from a member");
     }
 
+    @Test
+    void booksBalanceAcrossConvertedSaleRefundAndChargeback() {
+        settlement.settle();
+        String saleRrn = authorisedInr("2860010000000012", 850_000, 10_200, "70120000", "0100");
+        String refundRrn = authorisedInr("2860010000000012", 425_000, 5_100, "70120000", "0100");
+
+        Record fxSale = new Record(Type.SALE, "400101", "0", saleRrn, "ABC123", 850_000, "356", LocalDate.now(),
+                "6211", "RPA000000000002", "W0000002", "286001", "0012", 0, null, null, null,
+                10_200, "840", "70120000", 0);
+        Record fxRefund = new Record(Type.CREDIT, "400101", "0", refundRrn, "ABC123", 425_000, "356", LocalDate.now(),
+                "6211", "RPA000000000002", "W0000002", "286001", "0012", 0, null, saleRrn, null,
+                5_100, "840", "70120000", 0);
+        Record fxChargeback = new Record(Type.CHARGEBACK, "400101", "286001", saleRrn, "ABC123", 850_000, "356", LocalDate.now(),
+                "6211", "RPA000000000002", "W0000002", "286001", "0012", 0, "1310", null, "dsp_fx1",
+                10_200, "840", "70120000", 0);
+
+        assertThat(clearing.receive(file("400101", fxSale, fxRefund)).accepted()).isEqualTo(2);
+        assertThat(clearing.receive(file("286001", fxChargeback)).accepted()).isEqualTo(1);
+
+        settlement.settle();
+        Ledger ledger = new Ledger(jdbc);
+        assertThat(ledger.total()).isZero();
+        assertThat(ledger.balance("member:400101:INR")).isZero();
+        assertThat(ledger.balance("member:286001")).isZero();
+        assertThat(settlement.reports("400101", null)).anyMatch(r -> "356".equals(r.currency()));
+        assertThat(settlement.reports("286001", null)).anyMatch(r -> "840".equals(r.currency()));
+    }
+
     /** An approved authorisation, as the switch would have recorded it. */
     private String authorised(String pan, long cents) {
         String rrn = String.format("C%011d", N.incrementAndGet());
         store.requested("400101", rrn, "000001", "286001", "000001", pan, keys.panHash(pan), "0100", cents, "840");
+        store.answered("400101", rrn, "000001", "00", "ABC123", "ISSUER");
+        return rrn;
+    }
+
+    private String authorisedInr(String pan, long paise, long usdCents, String rate, String mti) {
+        String rrn = String.format("C%011d", N.incrementAndGet());
+        store.requested("400101", rrn, "000001", "286001", "000001", pan, keys.panHash(pan), mti,
+                paise, "356", usdCents, "840", rate);
         store.answered("400101", rrn, "000001", "00", "ABC123", "ISSUER");
         return rrn;
     }

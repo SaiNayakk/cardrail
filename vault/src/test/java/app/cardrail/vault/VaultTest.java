@@ -87,6 +87,15 @@ class VaultTest {
     }
 
     @Test
+    void servesTheHostedCheckoutPageWithStrictCaching() {
+        var response = http.getForEntity("/hosted/checkout/cs_test123", String.class);
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(response.getHeaders().getFirst("Content-Security-Policy")).contains("frame-src 'self'");
+        assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(response.getBody()).contains("/hosted/card-form");
+    }
+
+    @Test
     void internalRoutesNeedTheKey() {
         var response = http.postForEntity("/internal/v1/tokens/tok_x/reveal", java.util.Map.of("merchantId", "m_1"), String.class);
         assertThat(response.getStatusCode().value()).isEqualTo(401);

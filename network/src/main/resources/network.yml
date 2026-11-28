@@ -49,6 +49,9 @@ network:
       acs-url: ${NETWORK_KESTREL_ACS_URL:http://127.0.0.1:8205}
   trace-url: ${TRACE_URL:}
   internal-key: ${CARDRAIL_INTERNAL_KEY:}
+  fx:
+    inr-per-usd: ${NETWORK_FX_INR_PER_USD:85.00}
+    markup-bps: ${NETWORK_FX_MARKUP_BPS:200}
 
 cardrail:
   internal-key: ${CARDRAIL_INTERNAL_KEY:}
