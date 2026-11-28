@@ -15,11 +15,12 @@ import { StreamState, TraceStream, mergeTraceEvents } from '../core/stream';
 import { DEFAULT_LANES, layoutTraceArrows } from '../core/trace-layout';
 import { TraceEvent } from '../core/types';
 import { CopyButton } from '../ui/copy-button';
+import { PacketInspector } from '../ui/packet-inspector';
 import { SidePanel } from '../ui/side-panel';
 
 @Component({
   selector: 'app-trace',
-  imports: [RouterLink, CopyButton, SidePanel],
+  imports: [RouterLink, CopyButton, SidePanel, PacketInspector],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <main class="container">
@@ -194,6 +195,8 @@ import { SidePanel } from '../ui/side-panel';
             <span>Dashed: Railnet decided for the issuer (stand-in)</span>
           </div>
         </div>
+
+        <app-packet-inspector [events]="events()" (inspect)="selectEvent($event)" />
       }
 
       <!-- Side panel for ISO 8583 fields and notes -->

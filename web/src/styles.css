@@ -376,6 +376,40 @@ td {
   color: var(--status-unknown);
 }
 
+/* A small busy indicator, for waits the reader can't do anything about */
+.spinner {
+  display: inline-block;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent);
+  animation: spin 800ms linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* A request that failed, said where it happened, with a way to try again */
+.inline-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background-color: var(--status-declined-bg);
+  color: var(--status-declined);
+}
+
+.inline-error p {
+  margin: 0;
+  font-weight: 500;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

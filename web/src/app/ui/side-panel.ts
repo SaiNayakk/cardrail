@@ -3,13 +3,16 @@ import {
   Component,
   ElementRef,
   HostListener,
-  ViewChild,
   computed,
+  effect,
   input,
   output,
+  untracked,
+  viewChild,
 } from '@angular/core';
 import { formatIsoField, FormattedIsoField, getMtiName } from '../core/iso8583';
 import { PARTY_NAMES, TraceEvent } from '../core/types';
+import { FocusReturn, trapTabKey } from './focus-trap';
 
 interface NoteDetailField {
   key: string;
@@ -29,6 +32,8 @@ interface NoteDetailField {
         role="dialog"
         aria-modal="true"
         aria-labelledby="panel-title"
+        tabindex="-1"
+        (keydown)="onPanelKeydown($event)"
       >
         <div class="panel-header">
           <div>
@@ -344,7 +349,36 @@ export class SidePanel {
   readonly isOpen = input<boolean>(false);
   readonly close = output<void>();
 
-  @ViewChild('closeBtn') private closeBtnRef?: ElementRef<HTMLButtonElement>;
+  private readonly panelRef = viewChild<ElementRef<HTMLElement>>('panelElement');
+  private readonly closeBtnRef = viewChild<ElementRef<HTMLButtonElement>>('closeBtn');
+  private readonly focusReturn = new FocusReturn();
+  private wasOpen = false;
+
+  constructor() {
+    // Opening: remember what had focus (the message that was clicked) and move focus into the panel.
+    // Closing: put focus back on that message, so keyboard users carry on where they were.
+    effect(() => {
+      const open = this.isOpen() && this.event() !== null;
+      untracked(() => {
+        if (open && !this.wasOpen) {
+          this.focusReturn.capture();
+        } else if (!open && this.wasOpen) {
+          this.focusReturn.restore();
+        }
+        this.wasOpen = open;
+      });
+    });
+    effect(() => {
+      this.closeBtnRef()?.nativeElement.focus();
+    });
+  }
+
+  protected onPanelKeydown(event: KeyboardEvent): void {
+    const panel = this.panelRef()?.nativeElement;
+    if (panel) {
+      trapTabKey(event, panel);
+    }
+  }
 
   @HostListener('document:keydown.escape')
   onEscape(): void {
