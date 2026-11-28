@@ -147,10 +147,13 @@ jobs:
         run: ./mvnw -B -pl e2e test -De2e.baseUrl=http://127.0.0.1:8280 -Dtest='AuthorisationJourneyTest,ClearingJourneyTest,CardholderJourneyTest,ClosedLoopJourneyTest,SproutCrossBorderJourneyTest'
       - name: Chaos experiments
         run: ./mvnw -B -pl e2e test -De2e.baseUrl=http://127.0.0.1:8280 -De2e.chaos=${{ github.workspace }}/preprod/docker-compose.yml -Dtest='ChaosTest' -Dsurefire.reportNameSuffix=chaos
-      - name: Performance (PERF-01)
+      - name: Performance (PERF-01 to PERF-04)
         run: |
           mkdir -p preprod/out
           docker compose -f preprod/docker-compose.yml --profile perf run --rm k6 run /scripts/perf-01-checkout.js
+          docker compose -f preprod/docker-compose.yml --profile perf run --rm k6 run /scripts/perf-02-authorisation.js
+          docker compose -f preprod/docker-compose.yml --profile perf run --rm k6 run /scripts/perf-03-capture-refund.js
+          docker compose -f preprod/docker-compose.yml --profile perf run --rm k6 run /scripts/perf-04-clearing.js
       - name: Memory each host used
         if: always()
         run: docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' | tee preprod-memory.txt

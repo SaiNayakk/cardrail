@@ -63,12 +63,16 @@ final class Edge {
 
     Response post(String path, Object body, Map<String, String> headers) {
         try {
-            return send(HttpRequest.newBuilder(URI.create(base + path))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))), headers);
+            return postRaw(path, JSON.writeValueAsString(body), headers);
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    Response postRaw(String path, String rawBody, Map<String, String> headers) {
+        return send(HttpRequest.newBuilder(URI.create(base + path))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(rawBody)), headers);
     }
 
     String raw(String path) {
