@@ -19,14 +19,16 @@ say() { printf '\n== %s\n' "$*"; }
 cd "$ROOT"
 
 say "checks"
+# python3 on Linux/macOS; on Windows (Git Bash) python3 is only a Store placeholder, so fall back to python
+PY=python3; python3 -c "" 2>/dev/null || PY=python
 git fetch -q --tags origin
 git merge-base --is-ancestor "refs/tags/$TAG" origin/main || { echo "$TAG is not on main: never deploy unmerged code"; exit 1; }
-curl -fsS -m 15 "$WITNESS" | python3 -c '
+curl -fsS -m 15 "$WITNESS" | "$PY" -c '
 import json, sys
 s = json.load(sys.stdin)
 up = all(r["status"] == "up" for r in s["regions"])
 print("witness:", s["overall"], [(r["id"], r["status"]) for r in s["regions"]])
-sys.exit(0 if s["overall"] == "ok" and up else "not deploying while a Sprout region is down or held by the other")'
+sys.exit(0 if s["overall"] == "up" and up else "not deploying while a Sprout region is down or held by the other")'
 phone_free=$(ssh -o ConnectTimeout=15 "$PHONE" "free -m | awk 'NR==2 {print \$7}'")
 # the phone keeps 1.2 GB available; a first deploy must also leave room for cardrail's 400 MB
 need=1250; ssh "$PHONE" 'test -f ~/cardrail/cardrail-host.jar' || need=1650
@@ -43,7 +45,8 @@ docker build -q -f "$WORK/preprod/Dockerfile.host" -t "cardrail-host:$TAG" "$WOR
 docker build -q -t "cardrail-web:$TAG" "$WORK/web"
 # the web app's files for the phone's edge, from the image just built
 rm -rf "$WORK/phone-web" && mkdir -p "$WORK/phone-web"
-docker run --rm "cardrail-web:$TAG" tar -C /usr/share/nginx/html -cf - . | tar -C "$WORK/phone-web" -xf -
+# MSYS2_ARG_CONV_EXCL: keep Git Bash on Windows from rewriting the container path into a Windows one
+MSYS2_ARG_CONV_EXCL="/usr/share/nginx/html" docker run --rm "cardrail-web:$TAG" tar -C /usr/share/nginx/html -cf - . | tar -C "$WORK/phone-web" -xf -
 
 say "copy to the phone"
 ssh "$PHONE" 'mkdir -p ~/cardrail/web ~/cardrail/logs ~/cardrail/tunnel && chmod 700 ~/cardrail'
