@@ -14,7 +14,7 @@ import { DatePipe } from '@angular/common';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { RouterLink } from '@angular/router';
 import { Api, createOrderId } from '../core/api';
-import { groupCardNumber } from '../core/cards';
+import { groupCardNumber, pickFillCard } from '../core/cards';
 import { formatEventType, getEventAmount } from '../core/events';
 import { Loader } from '../core/loader';
 import { formatCents } from '../core/money';
@@ -28,6 +28,7 @@ import {
 } from '../core/types';
 import { CopyButton } from '../ui/copy-button';
 import { OrdersList } from '../ui/orders-list';
+import { FocusReturn, trapTabKey } from '../ui/focus-trap';
 import {
   confirmPaymentWithRetry,
   formatPaymentStatus,
@@ -52,10 +53,18 @@ interface HostedFormErrorMessage {
   message: string;
 }
 
+interface HostedFormFilledMessage {
+  type: 'cardrail:filled';
+}
+
 type HostedFormMessage =
   | HostedFormReadyMessage
   | HostedFormTokenMessage
-  | HostedFormErrorMessage;
+  | HostedFormErrorMessage
+  | HostedFormFilledMessage;
+
+/** How long the hosted form has to say it filled itself in before the shop says it couldn't. */
+const FILL_TIMEOUT_MS = 2000;
 
 @Component({
   selector: 'app-shop',
@@ -144,6 +153,28 @@ type HostedFormMessage =
                 </span>
               </div>
 
+              <div class="fill-row">
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-sm fill-btn"
+                  [disabled]="!canFill()"
+                  (click)="fillTestCard()"
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="1.5" y="3.5" width="13" height="9" rx="1.5" />
+                    <path d="M1.5 6.5h13M4 10h3" />
+                  </svg>
+                  Fill test card
+                </button>
+                @if (defaultFillCard(); as fc) {
+                  <span class="faint small">{{ fc.outcome }}</span>
+                }
+              </div>
+              <p class="sr-only" aria-live="polite">{{ fillNotice() }}</p>
+              @if (fillError()) {
+                <div class="inline-error" role="alert"><p class="small">{{ fillError() }}</p></div>
+              }
+
               <!-- Hosted Iframe Container -->
               <div class="iframe-box">
                 @if (iframeUrl()) {
@@ -194,6 +225,8 @@ type HostedFormMessage =
               <!-- Definite Outcome Alert -->
               @if (paymentOutcome(); as p) {
                 <div
+                  #outcomeCard
+                  tabindex="-1"
                   class="outcome-card"
                   [class.outcome-approved]="p.status === 'captured' || p.status === 'authorised'"
                   [class.outcome-declined]="p.status === 'declined' || p.status === 'failed'"
@@ -309,6 +342,13 @@ type HostedFormMessage =
 
               @if (cardsLoader.loading()) {
                 <p class="muted small">Loading test cards…</p>
+              } @else if (cardsLoader.error(); as err) {
+                <div class="inline-error" role="alert">
+                  <p class="small">{{ err }}</p>
+                  <button type="button" class="btn btn-secondary btn-sm" (click)="cardsLoader.reload()">
+                    Retry
+                  </button>
+                </div>
               } @else if (cardsLoader.value(); as cards) {
                 <div class="cards-list">
                   @for (card of cards; track card.number) {
@@ -316,6 +356,15 @@ type HostedFormMessage =
                       <div class="test-card-head">
                         <span class="card-kind-badge">{{ card.kind }}</span>
                         <span class="card-outcome-desc">{{ card.outcome }}</span>
+                        <button
+                          type="button"
+                          class="btn btn-quiet btn-sm use-card-btn"
+                          [disabled]="!canFill()"
+                          (click)="fillTestCard(card)"
+                          [attr.aria-label]="'Fill the card form with ' + formatCard(card.number) + ': ' + card.outcome"
+                        >
+                          Use
+                        </button>
                       </div>
 
                       <div class="card-digits-row">
@@ -393,7 +442,8 @@ type HostedFormMessage =
                 }
                 @if (confirmingChallenge()) {
                   <div class="challenge-overlay" role="status">
-                    <p class="muted">Confirming with Kestrel Bank…</p>
+                    <span class="spinner" aria-hidden="true"></span>
+                    <p class="overlay-text">Confirming with Kestrel Bank…</p>
                   </div>
                 }
               </div>
@@ -467,6 +517,11 @@ type HostedFormMessage =
     .card-digits { font-size: 0.875rem; font-weight: 600; color: var(--ink); letter-spacing: 0.04em; }
     .card-sub-digits { display: flex; align-items: center; gap: 16px; font-size: 0.8125rem; }
     .sub-digit-item { display: flex; align-items: center; gap: 6px; }
+    .fill-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+    .fill-btn svg { width: 16px; height: 16px; flex-shrink: 0; }
+    .use-card-btn { margin-left: auto; flex-shrink: 0; }
+    .outcome-card:focus { outline: none; }
+    .outcome-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
     /* Modal dialog */
     .modal-backdrop {
@@ -485,7 +540,7 @@ type HostedFormMessage =
       border-radius: var(--radius-lg);
       width: 100%;
       max-width: 780px;
-      max-height: calc(100vh - 32px);
+      max-height: calc(100dvh - 32px);
       overflow-y: auto;
       padding: 20px;
       box-shadow: var(--shadow-panel);
@@ -527,11 +582,17 @@ type HostedFormMessage =
     .challenge-overlay {
       position: absolute;
       inset: 0;
-      background: rgba(255, 255, 255, 0.9);
+      background-color: color-mix(in srgb, var(--surface) 94%, transparent);
+      color: var(--ink);
       display: flex;
+      flex-direction: column;
+      gap: 12px;
       align-items: center;
       justify-content: center;
+      animation: overlayIn var(--duration-fast) var(--ease-out);
     }
+    .overlay-text { margin: 0; font-weight: 500; color: var(--ink); }
+    @keyframes overlayIn { from { opacity: 0; } to { opacity: 1; } }
     .challenge-hint-col {
       display: flex;
       flex-direction: column;
@@ -566,6 +627,9 @@ export class Shop implements OnInit, OnDestroy {
   @ViewChild('challengeIframe') private challengeIframeRef?: ElementRef<HTMLIFrameElement>;
   @ViewChild('challengeDialog') private challengeDialogRef?: ElementRef<HTMLDivElement>;
   @ViewChild('challengeCancelBtn') private challengeCancelBtnRef?: ElementRef<HTMLButtonElement>;
+  @ViewChild('outcomeCard') private outcomeCardRef?: ElementRef<HTMLDivElement>;
+
+  private readonly challengeFocus = new FocusReturn();
 
   protected readonly configLoader = new Loader<ShopConfig>(() => this.api.getShopConfig());
   protected readonly cardsLoader = new Loader<TestCard[]>(() => this.api.getAllTestCards());
@@ -584,6 +648,18 @@ export class Shop implements OnInit, OnDestroy {
   protected readonly challengeIframeUrl = signal<SafeResourceUrl | null>(null);
   protected readonly activeChallengePayment = signal<Payment | null>(null);
   protected readonly confirmingChallenge = signal<boolean>(false);
+
+  // Fill test card state
+  protected readonly filling = signal<boolean>(false);
+  protected readonly fillError = signal<string>('');
+  protected readonly fillNotice = signal<string>('');
+  private fillTimer: ReturnType<typeof setTimeout> | null = null;
+
+  protected readonly defaultFillCard = computed<TestCard | null>(() => pickFillCard(this.cardsLoader.value()));
+
+  protected readonly canFill = computed<boolean>(
+    () => this.iframeReady() && !this.paying() && !this.filling() && this.defaultFillCard() !== null,
+  );
 
   // Webhooks state
   protected readonly webhooks = signal<WebhookEvent[]>([]);
@@ -645,6 +721,7 @@ export class Shop implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     this.stopWebhookPolling();
     this.cancelPendingTokenization();
+    this.clearFillTimer();
   }
 
   @HostListener('document:visibilitychange')
@@ -699,6 +776,13 @@ export class Shop implements OnInit, OnDestroy {
         this.tokenPromiseResolve(data.token);
         this.tokenPromiseResolve = null;
         this.tokenPromiseReject = null;
+      }
+    } else if (data.type === 'cardrail:filled') {
+      if (this.filling()) {
+        this.clearFillTimer();
+        this.filling.set(false);
+        this.fillError.set('');
+        this.fillNotice.set('Test card filled in. Press Pay to check out.');
       }
     } else if (data.type === 'cardrail:error') {
       if (this.tokenPromiseReject) {
@@ -774,6 +858,9 @@ export class Shop implements OnInit, OnDestroy {
   }
 
   protected openChallenge(payment: Payment): void {
+    if (!this.showChallengeModal()) {
+      this.challengeFocus.capture();
+    }
     this.activeChallengePayment.set(payment);
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const src = `${payment.nextAction!.url}?origin=${encodeURIComponent(origin)}`;
@@ -790,12 +877,21 @@ export class Shop implements OnInit, OnDestroy {
 
   protected cancelChallenge(): void {
     const payment = this.activeChallengePayment();
-    this.showChallengeModal.set(false);
+    this.closeChallenge();
     if (payment) {
       this.paymentOutcome.set(payment);
       void this.ordersList?.reload();
       this.fetchWebhooks();
     }
+  }
+
+  /**
+   * Closes the step-up dialog and gives focus back to what opened it (the Pay or Continue button). If that has
+   * gone (the payment finished), focus goes to the outcome, which says what happened.
+   */
+  private closeChallenge(): void {
+    this.showChallengeModal.set(false);
+    setTimeout(() => this.challengeFocus.restore(this.outcomeCardRef?.nativeElement ?? null));
   }
 
   protected resumeChallenge(payment: Payment): void {
@@ -808,28 +904,9 @@ export class Shop implements OnInit, OnDestroy {
       this.cancelChallenge();
       return;
     }
-    if (event.key === 'Tab') {
-      const dialog = this.challengeDialogRef?.nativeElement;
-      if (!dialog) {
-        return;
-      }
-      const focusables = Array.from(
-        dialog.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      );
-      if (focusables.length === 0) {
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
+    const dialog = this.challengeDialogRef?.nativeElement;
+    if (dialog) {
+      trapTabKey(event, dialog);
     }
   }
 
@@ -842,14 +919,14 @@ export class Shop implements OnInit, OnDestroy {
     this.confirmingChallenge.set(true);
     try {
       const outcome = await confirmPaymentWithRetry(this.api, payment.id, 3, 1000);
-      this.showChallengeModal.set(false);
+      this.closeChallenge();
       this.activeChallengePayment.set(null);
       this.paymentOutcome.set(outcome);
       this.startNewOrder();
       void this.ordersList?.reload();
       this.fetchWebhooks();
     } catch (err: unknown) {
-      this.showChallengeModal.set(false);
+      this.closeChallenge();
       this.checkoutError.set(messageOf(err));
       this.paymentOutcome.set(payment);
       void this.ordersList?.reload();
@@ -936,6 +1013,40 @@ export class Shop implements OnInit, OnDestroy {
       this.tokenPromiseReject(new Error('Payment cancelled.'));
       this.tokenPromiseResolve = null;
       this.tokenPromiseReject = null;
+    }
+  }
+
+  /**
+   * Asks Railpay's hosted form to fill itself in with a test card (the approved one unless another is given). The
+   * shop never writes into the form: it sends the public test card numbers and the form types them in itself.
+   */
+  protected fillTestCard(card?: TestCard): void {
+    const chosen = card ?? this.defaultFillCard();
+    const frame = this.iframeRef?.nativeElement.contentWindow;
+    if (!chosen || !frame || !this.canFill()) {
+      return;
+    }
+    this.filling.set(true);
+    this.fillError.set('');
+    this.fillNotice.set('');
+    this.clearFillTimer();
+    this.fillTimer = setTimeout(() => {
+      this.fillTimer = null;
+      this.filling.set(false);
+      this.fillError.set(
+        "The card form didn't fill in. Copy a test card's number, expiry and security code into it instead.",
+      );
+    }, FILL_TIMEOUT_MS);
+    frame.postMessage(
+      { type: 'cardrail:fill', card: { number: chosen.number, expiry: chosen.expiry, cvc: chosen.cvv2 } },
+      window.location.origin,
+    );
+  }
+
+  private clearFillTimer(): void {
+    if (this.fillTimer !== null) {
+      clearTimeout(this.fillTimer);
+      this.fillTimer = null;
     }
   }
 

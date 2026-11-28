@@ -95,9 +95,22 @@
     });
   }
 
+  // A demo shortcut: the page that framed the form can ask it to type in a test card (public numbers). The form
+  // fills its own fields, the way a person would, and the card still only reaches Railpay when it is tokenised.
+  function fill(card) {
+    if (!card || typeof card.number !== "string" || typeof card.expiry !== "string") { return; }
+    error.textContent = "";
+    [[number, card.number], [expiry, card.expiry], [cvc, typeof card.cvc === "string" ? card.cvc : ""]].forEach(function (pair) {
+      pair[0].value = pair[1];
+      pair[0].dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    send({ type: "cardrail:filled" });
+  }
+
   window.addEventListener("message", function (event) {
-    if (event.origin !== parentOrigin || !event.data || event.data.type !== "cardrail:tokenise") { return; }
-    tokenise();
+    if (event.origin !== parentOrigin || !event.data) { return; }
+    if (event.data.type === "cardrail:tokenise") { tokenise(); }
+    else if (event.data.type === "cardrail:fill") { fill(event.data.card); }
   });
   document.getElementById("card").addEventListener("submit", function (event) { event.preventDefault(); tokenise(); });
   send({ type: "cardrail:ready" });
