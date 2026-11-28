@@ -33,9 +33,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -66,6 +69,37 @@ class ShopController {
     private final ObjectMapper json;
     private final RestClient railpay;
     private final Deque<JsonNode> received = new ArrayDeque<>();
+    private final Map<String, Boolean> seenEventIds = boundedMap(2_000);
+    private final Map<String, PaymentState> paymentEffects = boundedMap(1_000);
+    private final Map<String, DisputeState> disputeEffects = boundedMap(1_000);
+    private final Map<String, Boolean> seenPayouts = boundedMap(1_000);
+
+    record PaymentEffect(String paymentId, String status, long capturedCents, long refundedCents, int appliedEvents) {}
+
+    record DisputeEffect(String disputeId, String status, int appliedEvents) {}
+
+    private static final class PaymentState {
+        String status = "pending";
+        long capturedCents;
+        boolean captureApplied;
+        long refundedCents;
+        final Set<String> appliedRefundIds = new HashSet<>();
+        int appliedEvents;
+    }
+
+    private static final class DisputeState {
+        String status = "unknown";
+        int appliedEvents;
+    }
+
+    private static <V> Map<String, V> boundedMap(int maxEntries) {
+        return new LinkedHashMap<>(64, 0.75f, false) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, V> eldest) {
+                return size() > maxEntries;
+            }
+        };
+    }
 
     ShopController(ShopProperties props, ObjectMapper json) {
         this.props = props;
@@ -148,7 +182,7 @@ class ShopController {
         return call(() -> railpay.get().uri("/v2/payouts").retrieve().body(JsonNode.class));
     }
 
-    /** Railpay's webhooks. Believed only with a valid, recent signature. */
+    /** Railpay's webhooks. Believed only with a valid, recent signature, with idempotent and order-safe state updates. */
     @PostMapping("/shop/v1/webhooks")
     ResponseEntity<Void> webhook(@RequestHeader(value = "Railpay-Signature", required = false) String signature,
                                  @RequestBody String body) throws IOException {
@@ -156,13 +190,19 @@ class ShopController {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).build();
         }
         JsonNode event = json.readTree(body);
+        String eventId = event.path("id").asText("");
         synchronized (received) {
-            if (received.stream().noneMatch(e -> e.path("id").equals(event.path("id")))) {
-                received.addFirst(event);
-                while (received.size() > 50) {
-                    received.removeLast();
-                }
+            if (!eventId.isEmpty() && seenEventIds.containsKey(eventId)) {
+                return ResponseEntity.ok().build();
             }
+            if (!eventId.isEmpty()) {
+                seenEventIds.put(eventId, Boolean.TRUE);
+            }
+            received.addFirst(event);
+            while (received.size() > 50) {
+                received.removeLast();
+            }
+            applyEffect(event);
         }
         return ResponseEntity.ok().build();
     }
@@ -173,6 +213,100 @@ class ShopController {
         synchronized (received) {
             return List.copyOf(received);
         }
+    }
+
+    @GetMapping("/shop/v1/webhook-effects/{paymentId}")
+    PaymentEffect webhookEffect(@PathVariable String paymentId) {
+        synchronized (received) {
+            PaymentState state = paymentEffects.get(paymentId);
+            if (state == null) {
+                throw ApiException.notFound("payment effect " + paymentId);
+            }
+            return new PaymentEffect(paymentId, state.status, state.capturedCents, state.refundedCents, state.appliedEvents);
+        }
+    }
+
+    @GetMapping("/shop/v1/dispute-effects/{disputeId}")
+    DisputeEffect disputeEffect(@PathVariable String disputeId) {
+        synchronized (received) {
+            DisputeState state = disputeEffects.get(disputeId);
+            if (state == null) {
+                throw ApiException.notFound("dispute effect " + disputeId);
+            }
+            return new DisputeEffect(disputeId, state.status, state.appliedEvents);
+        }
+    }
+
+    private void applyEffect(JsonNode event) {
+        String type = event.path("type").asText("");
+        JsonNode data = event.path("data");
+        switch (type) {
+            case "payment.authorised", "payment.captured", "payment.declined", "payment.voided", "payment.reversed" -> {
+                String paymentId = data.path("id").asText("");
+                if (paymentId.isEmpty()) return;
+                PaymentState state = paymentEffects.computeIfAbsent(paymentId, k -> new PaymentState());
+                String next = type.substring("payment.".length());
+                if (paymentRank(next) > paymentRank(state.status)) {
+                    state.status = next;
+                    if (!"captured".equals(next)) {
+                        state.appliedEvents++;
+                    }
+                }
+                if ("payment.captured".equals(type) && !state.captureApplied) {
+                    long captured = data.hasNonNull("amountCaptured") ? data.path("amountCaptured").asLong() : data.path("amount").asLong(0);
+                    state.capturedCents = captured;
+                    state.captureApplied = true;
+                    state.appliedEvents++;
+                }
+            }
+            case "refund.succeeded" -> {
+                String paymentId = data.path("payment").asText("");
+                String refundId = data.path("id").asText("");
+                if (paymentId.isEmpty() || refundId.isEmpty()) return;
+                PaymentState state = paymentEffects.computeIfAbsent(paymentId, k -> new PaymentState());
+                if (state.appliedRefundIds.add(refundId)) {
+                    state.refundedCents += data.path("amount").asLong(0);
+                    state.appliedEvents++;
+                }
+            }
+            case "dispute.created", "dispute.won", "dispute.lost" -> {
+                String disputeId = data.path("id").asText("");
+                if (disputeId.isEmpty()) return;
+                DisputeState state = disputeEffects.computeIfAbsent(disputeId, k -> new DisputeState());
+                String next = switch (type) {
+                    case "dispute.created" -> "needs_response";
+                    case "dispute.won" -> "won";
+                    default -> "lost";
+                };
+                if (disputeRank(next) > disputeRank(state.status)) {
+                    state.status = next;
+                    state.appliedEvents++;
+                }
+            }
+            case "payout.paid" -> {
+                String payoutId = data.path("id").asText("");
+                if (!payoutId.isEmpty()) {
+                    seenPayouts.putIfAbsent(payoutId, Boolean.TRUE);
+                }
+            }
+            default -> { }
+        }
+    }
+
+    private static int paymentRank(String status) {
+        return switch (status) {
+            case "authorised" -> 1;
+            case "captured", "declined", "voided", "reversed" -> 2;
+            default -> 0;
+        };
+    }
+
+    private static int disputeRank(String status) {
+        return switch (status) {
+            case "needs_response" -> 1;
+            case "won", "lost" -> 2;
+            default -> 0;
+        };
     }
 
     boolean verified(String header, String body, Instant now) {
