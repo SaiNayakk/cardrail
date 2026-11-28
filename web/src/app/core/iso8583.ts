@@ -132,3 +132,50 @@ export function formatIsoField(fieldNum: string, rawValue: string): FormattedIso
     ...(split90 ? { split90 } : {}),
   };
 }
+
+/** How a response code (field 39) ended the exchange, for colouring it. */
+export type ResponseOutcome = 'approved' | 'declined' | 'step-up' | 'error';
+
+export interface ResponseCodeInfo {
+  code: string;
+  text: string;
+  outcome: ResponseOutcome;
+}
+
+/** Field 39 response codes Railnet and Kestrel Bank answer with (the same list as the iso8583 module's). */
+export const RESPONSE_CODES: Record<string, { text: string; outcome: ResponseOutcome }> = {
+  '00': { text: 'Approved', outcome: 'approved' },
+  '05': { text: 'Do not honour', outcome: 'declined' },
+  '12': { text: 'Invalid transaction', outcome: 'declined' },
+  '13': { text: 'Invalid amount', outcome: 'declined' },
+  '14': { text: 'Invalid card number', outcome: 'declined' },
+  '21': { text: 'No action taken', outcome: 'error' },
+  '25': { text: 'Original not found', outcome: 'error' },
+  '30': { text: 'Format error', outcome: 'error' },
+  '41': { text: 'Lost card', outcome: 'declined' },
+  '43': { text: 'Stolen card', outcome: 'declined' },
+  '51': { text: 'Insufficient funds', outcome: 'declined' },
+  '54': { text: 'Expired card', outcome: 'declined' },
+  '55': { text: 'Incorrect PIN', outcome: 'declined' },
+  '57': { text: 'Not permitted to cardholder', outcome: 'declined' },
+  '59': { text: 'Suspected fraud', outcome: 'declined' },
+  '61': { text: 'Exceeds amount limit', outcome: 'declined' },
+  '62': { text: 'Restricted card', outcome: 'declined' },
+  '65': { text: 'Exceeds frequency limit', outcome: 'declined' },
+  '91': { text: 'Issuer unavailable', outcome: 'error' },
+  '92': { text: 'No route to issuer', outcome: 'error' },
+  '94': { text: 'Duplicate transmission', outcome: 'error' },
+  '96': { text: 'System error', outcome: 'error' },
+  N7: { text: 'Card security code mismatch', outcome: 'declined' },
+  '1A': { text: 'Cardholder authentication required', outcome: 'step-up' },
+};
+
+/** What a field 39 response code means; an unlisted code is reported as itself, never as approved. */
+export function describeResponseCode(raw: string | null | undefined): ResponseCodeInfo | null {
+  const code = (raw ?? '').trim().toUpperCase();
+  if (!code) {
+    return null;
+  }
+  const known = RESPONSE_CODES[code];
+  return known ? { code, ...known } : { code, text: `Response code ${code}`, outcome: 'error' };
+}
