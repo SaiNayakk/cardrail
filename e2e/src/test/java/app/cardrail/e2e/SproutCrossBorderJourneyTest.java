@@ -69,8 +69,9 @@ class SproutCrossBorderJourneyTest {
         Edge.Response tokenResp = edge.post("/hosted/tokens", Map.of(
                 "publishableKey", SPROUT_PUBLISHABLE_KEY,
                 "number", card.get("number").asText(),
-                "expMonth", Integer.parseInt(card.get("expiry").asText().substring(2)),
-                "expYear", 2000 + Integer.parseInt(card.get("expiry").asText().substring(0, 2)),
+                // Test cards give the expiry as MM/YY, e.g. "12/30".
+                "expMonth", Integer.parseInt(card.get("expiry").asText().substring(0, 2)),
+                "expYear", 2000 + Integer.parseInt(card.get("expiry").asText().substring(3, 5)),
                 "cvc", card.get("cvv2").asText()));
         assertThat(tokenResp.status()).isEqualTo(201);
         String token = tokenResp.body().get("id").asText();
