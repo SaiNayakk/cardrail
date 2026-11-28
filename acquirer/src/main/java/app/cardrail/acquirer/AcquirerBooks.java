@@ -170,13 +170,15 @@ public class AcquirerBooks {
         for (ToPresent p : due) {
             boolean sale = "PURCHASE".equals(p.kind());
             String reason = rejected.get((sale ? "SALE" : "CREDIT") + ":" + p.rrn());
+            boolean alreadyCleared = "presented before".equals(reason);
+            String error = alreadyCleared ? null : reason;
             long amount = sale ? p.capturedCents() : p.amountCents();
             long mdr = sale ? (amount * p.mdrBps() + 5_000) / 10_000 : 0;
             String cur = p.currency();
             tx.executeWithoutResult(s -> {
                 jdbc.sql("update authorisations set presented_file = ?, presented_cents = ?, mdr_cents = ?, presentment_error = ? where rrn = ?")
-                        .params(fileId, amount, mdr, reason, p.rrn()).update();
-                if (reason != null) {
+                        .params(fileId, amount, mdr, error, p.rrn()).update();
+                if (error != null) {
                     return;
                 }
                 var journal = Ledger.journal("presented:" + p.rrn(), (sale ? "Sale " : "Refund ") + p.rrn() + " for " + p.mid());
@@ -188,18 +190,20 @@ public class AcquirerBooks {
                 }
                 ledger.post(journal);
             });
-            trace.note(p.rrn(), Parties.ACQUIRER, Parties.RAILNET, reason == null
+            trace.note(p.rrn(), Parties.ACQUIRER, Parties.RAILNET, error == null
                     ? "Presented for clearing: " + (sale ? "sale" : "refund") + " of " + formatMoney(amount, cur)
                     + (sale ? ", merchant fee " + formatMoney(mdr, cur) : "")
-                    : "Presentment refused: " + reason, Map.of("file", fileId));
+                    : "Presentment refused: " + error, Map.of("file", fileId));
         }
         for (ToRepresent r : answers) {
             String reason = rejected.get("REPRESENTMENT:" + r.rrn());
+            boolean alreadyCleared = "presented before".equals(reason);
+            String error = alreadyCleared ? null : reason;
             String cur = r.currency();
             tx.executeWithoutResult(s -> {
                 jdbc.sql("update disputes set representment_file = ?, status = ?, updated_at = now() where id = ?")
-                        .params(fileId, reason == null ? "WON" : "LOST", r.disputeId()).update();
-                if (reason == null) {
+                        .params(fileId, error == null ? "WON" : "LOST", r.disputeId()).update();
+                if (error == null) {
                     ledger.post(Ledger.journal("representment:" + r.disputeId(), "Dispute answered " + r.rrn())
                             .move(r.amountCents(), account(merchant(r.mid()), cur), account(DUE_RAILNET, cur)));
                     notify(Map.of("type", "dispute.won", "disputeId", r.disputeId(), "rrn", r.rrn(), "mid", r.mid(),

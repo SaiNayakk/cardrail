@@ -72,7 +72,13 @@ public class Switch {
             return reply(request, request.response(DO_NOT_HONOUR), acquirerParty);
         }
         long txAmount = Long.parseLong(request.get(4));
-        FxRates.Quote quote = FxRates.INR.equals(currency) ? fx.quote(currency, txAmount) : null;
+        FxRates.Quote quote;
+        try {
+            quote = FxRates.INR.equals(currency) ? fx.quote(currency, txAmount) : null;
+        } catch (RuntimeException e) {
+            log.warn("FX rate source unavailable for {} ({}): {}", rrn, currency, e.getMessage());
+            return reply(request, request.response(SYSTEM_ERROR), acquirerParty);
+        }
         IsoMessage enriched = copy(request);
         if (quote != null) {
             enriched.set(6, String.format("%012d", quote.billingAmount()))

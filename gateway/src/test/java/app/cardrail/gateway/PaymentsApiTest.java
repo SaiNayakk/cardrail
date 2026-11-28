@@ -41,6 +41,7 @@ class PaymentsApiTest {
     static final AtomicInteger authorisations = new AtomicInteger();
     static final AtomicInteger merchantsMade = new AtomicInteger();
     static final java.util.concurrent.atomic.AtomicBoolean stepUpConfirmed = new java.util.concurrent.atomic.AtomicBoolean();
+    static final java.util.concurrent.atomic.AtomicBoolean fxUnavailable = new java.util.concurrent.atomic.AtomicBoolean();
     static final java.util.List<String> disputeAnswers = new java.util.concurrent.CopyOnWriteArrayList<>();
     static final java.util.List<Map.Entry<String, String>> webhooks = new java.util.concurrent.CopyOnWriteArrayList<>();
     static final HttpServer fakes;
@@ -118,6 +119,10 @@ class PaymentsApiTest {
                 }
             });
             fakes.createContext("/v1/fx/quote", ex -> {
+                if (fxUnavailable.get()) {
+                    reply(ex, 503, Map.of("code", "fx_unavailable", "detail", "FX rate source offline"));
+                    return;
+                }
                 String query = ex.getRequestURI().getQuery();
                 long amount = 850_000;
                 for (String part : query == null ? new String[0] : query.split("&")) {
@@ -507,6 +512,37 @@ class PaymentsApiTest {
         assertThat(payment.get("billingCurrency").asText()).isEqualTo("usd");
         assertThat(payment.get("conversionRate").asText()).isEqualTo("70120000");
         assertThat(payment.get("checkoutSessionId").asText()).isEqualTo(csId);
+    }
+
+    @Test
+    void fxUnavailableFailsClosedAndAllowsIdempotentRetryOnceRestored() throws Exception {
+        var created = merchants.create("Sprout FX Fail", "6211", "Bengaluru", "IN", "INR", null, null, null, null);
+        HttpHeaders sproutHeaders = new HttpHeaders();
+        sproutHeaders.set("Authorization", "Bearer " + created.secretKey());
+        sproutHeaders.set("Idempotency-Key", "fx-fail-retry-1");
+
+        fxUnavailable.set(true);
+        try {
+            var quote = http.exchange("/v3/fx/quote?currency=inr&amount=850000", HttpMethod.GET,
+                    new HttpEntity<>(sproutHeaders), String.class);
+            assertThat(quote.getStatusCode().value()).isEqualTo(503);
+            assertThat(JSON.readTree(quote.getBody()).get("code").asText()).isEqualTo("fx_unavailable");
+
+            var failedSession = http.exchange("/v3/checkout-sessions", HttpMethod.POST,
+                    new HttpEntity<>(Map.of("amount", 850_000, "currency", "inr", "returnUrl", "https://sprout.example/money"),
+                            sproutHeaders), String.class);
+            assertThat(failedSession.getStatusCode().value()).isEqualTo(503);
+            assertThat(JSON.readTree(failedSession.getBody()).get("code").asText()).isEqualTo("fx_unavailable");
+        } finally {
+            fxUnavailable.set(false);
+        }
+
+        var retried = http.exchange("/v3/checkout-sessions", HttpMethod.POST,
+                new HttpEntity<>(Map.of("amount", 850_000, "currency", "inr", "returnUrl", "https://sprout.example/money"),
+                        sproutHeaders), String.class);
+        checkedV3("POST", "/checkout-sessions", retried);
+        assertThat(retried.getStatusCode().value()).isEqualTo(201);
+        assertThat(JSON.readTree(retried.getBody()).get("billingAmount").asLong()).isEqualTo(10_200);
     }
 
     /** Every answer the merchant API gives must be what the published contract says. */

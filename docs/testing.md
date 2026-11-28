@@ -63,20 +63,31 @@ Pre-prod runs the clearing day fast (files every 5 s, settlement every 15 s), so
 
 ## Performance
 
-| Id | Hypothesis | Last result (CI pre-prod, 2026-11-02) |
+| Id | Hypothesis | Last result |
 |---|---|---|
-| PERF-01 | At a steady 5 checkouts a second, each tokenising a card and paying through the gateway, acquirer, Railnet and Kestrel Bank (with capture and trace reports), p95 stays under 1 s and under 1% fail | p95 **142 ms**, **0%** failed; hosts used 183 MB (acquiring), 172 MB (network, with Meridian), 150 MB (issuing) |
+| PERF-01 | At a steady 5 checkouts a second, each tokenising a card and paying through the gateway, acquirer, Railnet and Kestrel Bank (with capture and trace reports), p95 stays under 1 s and under 1% fail | CI pre-prod (2026-11-02): p95 **142 ms**, **0%** failed; hosts used 183 MB (acquiring), 172 MB (network, with Meridian), 150 MB (issuing) |
+| PERF-02 | At a steady 8 authorisations a second (80% domestic USD, 20% cross-border INR->USD via Sprout) through gateway, acquirer, Railnet and Kestrel Bank, p50 stays under 300 ms, p95 under 1 s (1.2 s cross-border), p99 under 2 s, and under 1% fail | Pending CI pre-prod run |
+| PERF-03 | Under 4 concurrent capture+refund journeys a second (3 parallel same-key captures and either 3 parallel same-key refunds or 2 competing distinct-key over-refund attempts), zero double captures or double refunds occur, capture p95 stays under 600 ms (p99 < 1.2 s), and refund p95 stays under 1 s (p99 < 2 s) | Pending CI pre-prod run |
+| PERF-04 | A 120-record batch (60 USD debit sales, 20 USD credit sales, 20 cross-border INR->USD sales, 20 USD refunds) is created under 20 s, presented/cleared/posted within 45 s, and settled with USD and INR books balanced within 60 s | Pending CI pre-prod run |
 
-Script: [`preprod/k6/perf-01-checkout.js`](https://github.com/SaiNayakk/cardrail/blob/main/preprod/k6/perf-01-checkout.js). Each run's
-k6 summary is kept with the CI run's evidence.
+Scripts: [`preprod/k6/perf-01-checkout.js`](https://github.com/SaiNayakk/cardrail/blob/main/preprod/k6/perf-01-checkout.js),
+[`preprod/k6/perf-02-authorisation.js`](https://github.com/SaiNayakk/cardrail/blob/main/preprod/k6/perf-02-authorisation.js),
+[`preprod/k6/perf-03-capture-refund.js`](https://github.com/SaiNayakk/cardrail/blob/main/preprod/k6/perf-03-capture-refund.js),
+[`preprod/k6/perf-04-clearing.js`](https://github.com/SaiNayakk/cardrail/blob/main/preprod/k6/perf-04-clearing.js).
+Each run's k6 summary is kept with the CI run's evidence.
 
 ## Chaos experiments
 
-They pause real containers in pre-prod, then check that nobody is charged for a payment the merchant was told
-failed, and no approval the merchant was told about is lost.
+They pause or restart real containers in pre-prod or inject out-of-order/duplicate deliveries, then check that
+nobody is charged for a payment the merchant was told failed, no approval the merchant was told about is lost,
+nothing is half-booked, and every party's books balance per currency.
 
 | Id | Hypothesis |
 |---|---|
 | CHAOS-01 | Kestrel Bank freezes: Railnet stands in within its limits ($19.99 approved, $250 declined 91), and once Kestrel answers again it receives the 0120 advice, and an 0420 for any forwarded payment stand-in declined |
 | CHAOS-02 | Railnet freezes mid-payment: the payment is unknown, never declined; once Railnet is back the original goes through after all and the acquirer's 0420 reverses it at the issuer; the merchant sees "reversed" |
 | CHAOS-03 | After every experiment, payments work normally again, with no stand-in |
+| CHAOS-04 | Kestrel Bank is slow beyond the 3 s network timeout: Railnet forwards the 0100, times out and stands in, then reconciles via 0120/0130, clearing and settlement with all books balanced |
+| CHAOS-05 | FX rate source is unavailable during a cross-border INR->USD checkout: quote and checkout session creation fail closed (`503 fx_unavailable`) with nothing half-booked, and retrying with the same `Idempotency-Key` succeeds once FX recovers |
+| CHAOS-06 | Duplicate and out-of-order signed webhooks (`refund.succeeded` before `payment.captured`, stale `payment.authorised`, replayed event IDs, duplicate refund IDs) produce exactly-once effects at the merchant |
+| CHAOS-07 | Railnet restarts mid-clearing: clearing resumes with no duplicate or missing records across USD and INR, and all parties' books balance per currency afterwards |
