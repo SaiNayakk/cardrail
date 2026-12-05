@@ -23,5 +23,6 @@ nav:
   - Decisions: decisions.md
   - Environments: environments.md
   - Running the live cells: runbooks.md
+  - Incidents: incidents.md
   - Testing: testing.md
   - Plan: plan.md
