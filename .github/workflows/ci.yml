@@ -150,6 +150,8 @@ jobs:
       - name: Performance (PERF-01 to PERF-04)
         run: |
           mkdir -p preprod/out
+          # The k6 image runs as its own user (uid 12345); let it write its summaries here
+          chmod a+w preprod/out
           docker compose -f preprod/docker-compose.yml --profile perf run --rm k6 run /scripts/perf-01-checkout.js
           docker compose -f preprod/docker-compose.yml --profile perf run --rm k6 run /scripts/perf-02-authorisation.js
           docker compose -f preprod/docker-compose.yml --profile perf run --rm k6 run /scripts/perf-03-capture-refund.js
