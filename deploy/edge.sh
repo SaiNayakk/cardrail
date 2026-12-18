@@ -24,15 +24,43 @@ render() {
 
 render > "$CONF"
 $NGINX -t -q
-$NGINX
-last=$(render)
-while sleep 5; do
-    next=$(render)
-    if [ "$next" != "$last" ]; then
-        echo "$next" > "$CONF"
-        if $NGINX -t -q && $NGINX -s reload; then
-            echo "edge: now routing for $(cat "$STATE_FILE" 2>/dev/null || echo NORMAL)"
-            last=$next
+$NGINX -g 'daemon off;' &
+nginx_pid=$!
+watch_pid=""
+
+watch() {
+    sleep_pid=""
+    trap '[ -n "$sleep_pid" ] && kill "$sleep_pid" 2>/dev/null || true; exit 0' INT TERM
+    last=$(render)
+    while :; do
+        sleep 5 &
+        sleep_pid=$!
+        wait "$sleep_pid" 2>/dev/null || true
+        sleep_pid=""
+        next=$(render)
+        if [ "$next" != "$last" ]; then
+            echo "$next" > "$CONF"
+            if $NGINX -t -q && $NGINX -s reload; then
+                echo "edge: now routing for $(cat "$STATE_FILE" 2>/dev/null || echo NORMAL)"
+                last=$next
+            fi
         fi
-    fi
-done
+    done
+}
+
+stop() {
+    [ -n "$watch_pid" ] && kill "$watch_pid" 2>/dev/null || true
+    $NGINX -s quit 2>/dev/null || kill -TERM "$nginx_pid" 2>/dev/null || true
+    wait "$nginx_pid" 2>/dev/null || true
+    [ -n "$watch_pid" ] && wait "$watch_pid" 2>/dev/null || true
+    exit 0
+}
+trap stop INT TERM
+
+watch &
+watch_pid=$!
+
+wait "$nginx_pid" || true
+kill "$watch_pid" 2>/dev/null || true
+wait "$watch_pid" 2>/dev/null || true
+exit 1

@@ -12,7 +12,7 @@ name: cardrail-live
 
 services:
   rails:
-    image: cardrail-host:${CARDRAIL_VERSION:?set by up.sh}
+    image: cardrail-host:${CARDRAIL_VERSION:?set by deploy/release.sh (it records it in .env)}
     command: ["rails"]
     restart: unless-stopped
     env_file: [.env]
@@ -72,7 +72,7 @@ services:
     mem_limit: 384m
 
   web:
-    image: cardrail-web:${CARDRAIL_VERSION}
+    image: cardrail-web:${CARDRAIL_VERSION:?set by deploy/release.sh (it records it in .env)}
     restart: unless-stopped
     entrypoint: ["/bin/sh", "/edge.sh"]
     environment:

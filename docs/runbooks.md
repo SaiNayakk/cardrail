@@ -23,6 +23,26 @@ address is `cards-saiworks.nncs.in`, a Cloudflare tunnel of cardrail's own with 
   cardrail only reads Sprout's witness and, on the phone, its `cells/status.json`.
 - No pre-prod on the laptop while the live cell runs there: pre-prod runs in CI.
 
+## First deploy
+
+Once, before the first `deploy/release.sh`:
+
+1. **Database on each device.** In each device's Sprout Postgres (Postgres 18; password from `deploy/db-passwords.env`, never echoed):
+   - `CREATE ROLE cardrail WITH LOGIN REPLICATION CONNECTION LIMIT 17 PASSWORD '...';`
+   - `GRANT pg_create_subscription TO cardrail;` (needed for `CREATE SUBSCRIPTION` on PG 18; `REPLICATION` is for the peer's walsender)
+   - `CREATE DATABASE cardrail OWNER cardrail;`
+2. **Laptop Postgres network.** Create `cardrail-pg` and connect Sprout's containers without restarting them:
+   ```bash
+   docker network create cardrail-pg
+   docker network connect --alias sprout-pg cardrail-pg sprout-laptop-postgres-1
+   docker network connect --alias sprout-pgpeer cardrail-pg sprout-laptop-pgpeer-1
+   ```
+   Replication stays on the Cloudflare TCP path (`sprout-pgpeer` on the laptop, `127.0.0.1:15433` on the phone), never direct LAN Postgres (that needs a Sprout Postgres restart).
+3. **Secrets.** Run `python deploy/secrets.py --cell b` (`deploy/laptop/.env`) and `python deploy/secrets.py --cell a` (`deploy/phone/secrets.env`).
+4. **Tunnel.** Create the `cardrail` Cloudflare tunnel and the two `deploy/*/tunnel/config.yml` files (`http://web:80` on the laptop, `http://127.0.0.1:8280` on the phone, with their credentials in the same directories).
+5. **LAN IP overrides (if needed).** Set `PHONE_LAN` in `deploy/laptop/.env` and `~/.cardrail.env` on the phone (`LAPTOP_LAN`, `CARDRAIL_PEER_LAN`, `CARDRAIL_PEER_STATUS_URL`, `TRACE_URL`, `ISSUER_NETWORK_URL`, `MERIDIAN_GATEWAY_URL`).
+6. **Sprout merchant.** `SPROUT_MERCHANT_ENABLED` stays `false` (the default).
+
 ## Deploy a release
 
 ```bash
