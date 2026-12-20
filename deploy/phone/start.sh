@@ -17,8 +17,6 @@
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LOGS="$HERE/logs"
-SETTLE=${CARDRAIL_SETTLE_SECONDS:-600}
-MIN_FREE_MB=${CARDRAIL_MIN_FREE_MB:-1450}
 SPROUT_STATUS="$HOME/sprout/cells/status.json"
 mkdir -p "$LOGS"
 
@@ -28,6 +26,8 @@ set -a
 . "$HERE/secrets.env"
 [ -f "$HOME/.cardrail.env" ] && . "$HOME/.cardrail.env"
 set +a
+SETTLE=${CARDRAIL_SETTLE_SECONDS:-600}
+MIN_FREE_MB=${CARDRAIL_MIN_FREE_MB:-1450}
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 booted_for() { python3 -c 'import time; print(int(time.clock_gettime(time.CLOCK_BOOTTIME)))'; }
