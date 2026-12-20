@@ -141,23 +141,31 @@ public class IssuerBooks implements ApplicationRunner {
         if (ledger.posted(key)) {
             return;
         }
+        if (r.type() == Type.CHARGEBACK) {
+            log.warn("Railnet sent Kestrel Bank its own kind of record ({}); ignored", r.rrn());
+            return;
+        }
         Optional<Auth> found = lockAuth(r.acquirerId(), r.rrn());
         long a = r.billingAmountCents();
         long interchange = r.interchangeBillingCents();
         if (found.isEmpty()) {
             // Nothing to post it to: kept aside for a person, and reconciliation reports it.
-            ledger.post(Ledger.journal(key, "Unmatched " + r.type() + " " + r.rrn()).move(a, DUE_RAILNET, "suspense:unmatched"));
+            // Railnet still settles interchange (and credits the other way) for the record, so due:railnet must match.
+            ledger.post(clearingJournal(key, "Unmatched " + r.type() + " " + r.rrn(), r.type(), a, interchange, "suspense:unmatched"));
             log.warn("Clearing record {} {} matches no authorisation; held in suspense", r.type(), r.rrn());
             return;
         }
         Auth auth = found.get();
         String account = cardholder(auth.accountId());
+        String description = switch (r.type()) {
+            case SALE -> "Purchase " + r.rrn() + " at " + r.merchantId();
+            case CREDIT -> "Refund " + r.rrn();
+            case REPRESENTMENT -> "Dispute answered by the merchant " + r.rrn();
+            case CHARGEBACK -> "";
+        };
+        ledger.post(clearingJournal(key, description, r.type(), a, interchange, account));
         switch (r.type()) {
             case SALE -> {
-                // the cardholder pays; Kestrel owes Railnet the sale and earns interchange on it
-                ledger.post(Ledger.journal(key, "Purchase " + r.rrn() + " at " + r.merchantId())
-                        .move(a, DUE_RAILNET, account)
-                        .move(interchange, "income:interchange", DUE_RAILNET));
                 jdbc.sql("""
                         update authorisations set status = 'CLEARED', hold_cents = 0, cleared_cents = cleared_cents + ?,
                                cleared_at = now(), merchant_id = ?, terminal_id = ?
@@ -165,22 +173,33 @@ public class IssuerBooks implements ApplicationRunner {
                 adjustBalance(auth.accountId(), auth.accountKind(), -a);
             }
             case CREDIT -> {
-                ledger.post(Ledger.journal(key, "Refund " + r.rrn()).move(a, account, DUE_RAILNET));
                 jdbc.sql("update authorisations set status = 'CLEARED', cleared_cents = ?, cleared_at = now() where id = ?")
                         .params(a, auth.id()).update();
                 adjustBalance(auth.accountId(), auth.accountKind(), a);
             }
             case REPRESENTMENT -> {
                 // the merchant showed the purchase was good: the cardholder is charged again
-                ledger.post(Ledger.journal(key, "Dispute answered by the merchant " + r.rrn()).move(a, DUE_RAILNET, account));
                 jdbc.sql("update disputes set status = 'REPRESENTED', updated_at = now() where acquirer_id = ? and rrn = ?")
                         .params(r.acquirerId(), r.rrn()).update();
                 adjustBalance(auth.accountId(), auth.accountKind(), -a);
             }
-            case CHARGEBACK -> log.warn("Railnet sent Kestrel Bank its own kind of record ({}); ignored", r.rrn());
+            case CHARGEBACK -> { }
         }
         trace.note(r.rrn(), Parties.KESTREL, Parties.KESTREL, "Posted: " + describe(r.type()) + " of " + dollars(a)
                 + (interchange > 0 ? "; interchange earned " + dollars(interchange) : ""), Map.of("account", account));
+    }
+
+    private static Ledger.Builder clearingJournal(String key, String description, Type type,
+                                                long amountCents, long interchangeCents, String account) {
+        var journal = Ledger.journal(key, description);
+        switch (type) {
+            case SALE -> journal.move(amountCents, DUE_RAILNET, account)
+                    .move(interchangeCents, "income:interchange", DUE_RAILNET);
+            case CREDIT -> journal.move(amountCents, account, DUE_RAILNET);
+            case REPRESENTMENT -> journal.move(amountCents, DUE_RAILNET, account);
+            case CHARGEBACK -> { }
+        }
+        return journal;
     }
 
     /** The account row follows the books: money in or out of a debit account; owed less or more on a credit card. */

@@ -110,9 +110,17 @@ class IssuerBooksTest {
     }
 
     @Test
-    void anUnmatchedRecordIsHeldInSuspense() {
-        post(record(Type.SALE, "NOSUCH" + String.format("%06d", N.incrementAndGet()), 999, 21));
+    void anUnmatchedRecordIsHeldInSuspenseAndSettlesWithoutDrift() {
+        long dueBefore = books.ledger().balance(IssuerBooks.DUE_RAILNET);
+        String rrn = "NOSUCH" + String.format("%06d", N.incrementAndGet());
+        post(record(Type.SALE, rrn, 1_999, 22));
         assertThat(books.ledger().balance("suspense:unmatched")).isPositive();
+        assertThat(books.ledger().total()).isZero();
+
+        // Railnet settles the sale less 22c interchange plus 3c fee: due:railnet must return to where it started.
+        tx.executeWithoutResult(s -> books.book(new IssuerBooks.Report("stl_test_" + N.incrementAndGet(), LocalDate.now(), "286001",
+                1_999 - 22 + 3, List.of(new IssuerBooks.Item("SALE", "400101", "286001", rrn, 1_999, 22, 3)))));
+        assertThat(books.ledger().balance(IssuerBooks.DUE_RAILNET)).isEqualTo(dueBefore);
         assertThat(books.ledger().total()).isZero();
     }
 

@@ -149,12 +149,35 @@ public class Clearing {
         return new Result(header.fileId(), routedIds.size(), rejected);
     }
 
-    /** Files Railnet has for a member, after the last one it took. */
+    /**
+     * Files Railnet has for a member, after the last one it took, stopping before any file whose clearing record
+     * still has an unacknowledged stand-in advice (0120) so the issuer records the authorisation first.
+     */
     public List<OutFile> outgoing(String member, long afterSeq) {
-        return jdbc.sql("""
+        List<OutFile> files = jdbc.sql("""
                 select seq, file_id, content from clearing_files
                 where direction = 'OUT' and member_id = ? and seq > ? order by seq limit 50""")
                 .params(member, afterSeq).query(OutFile.class).list();
+        if (files.isEmpty()) {
+            return files;
+        }
+        Long blockedFromSeq = jdbc.sql("""
+                select r.out_file_seq
+                from clearing_records r
+                join advices a on a.issuer_id = r.issuer_id and a.acquirer_id = r.acquirer_id and a.rrn = r.rrn
+                where r.out_file_seq > ?
+                  and r.issuer_id = ?
+                  and r.type = 'SALE'
+                  and r.status = 'ROUTED'
+                  and a.mti = '0120'
+                  and a.acknowledged_at is null
+                order by r.out_file_seq
+                limit 1""")
+                .params(afterSeq, member).query(Long.class).optional().orElse(null);
+        if (blockedFromSeq == null) {
+            return files;
+        }
+        return files.stream().filter(f -> f.seq() < blockedFromSeq).toList();
     }
 
     record Decision(String reason, String issuer, long billingAmountCents, String conversionRate,
