@@ -151,8 +151,12 @@ public class Clearing {
 
     /**
      * Files Railnet has for a member, after the last one it took, stopping before any file whose clearing record
-     * still has an unacknowledged stand-in advice (0120) so the issuer records the authorisation first.
+     * still has an unacknowledged stand-in advice (0120) so the issuer records the authorisation first. An advice
+     * older than {@link #ADVICE_HOLD} no longer holds anything back: one the issuer keeps refusing must not stop its
+     * clearing for good, and a record that arrives first is held in the issuer's suspense and still balances.
      */
+    static final java.time.Duration ADVICE_HOLD = java.time.Duration.ofMinutes(15);
+
     public List<OutFile> outgoing(String member, long afterSeq) {
         List<OutFile> files = jdbc.sql("""
                 select seq, file_id, content from clearing_files
@@ -171,9 +175,10 @@ public class Clearing {
                   and r.status = 'ROUTED'
                   and a.mti = '0120'
                   and a.acknowledged_at is null
+                  and a.created_at > now() - make_interval(secs => ?)
                 order by r.out_file_seq
                 limit 1""")
-                .params(afterSeq, member).query(Long.class).optional().orElse(null);
+                .params(afterSeq, member, ADVICE_HOLD.toSeconds()).query(Long.class).optional().orElse(null);
         if (blockedFromSeq == null) {
             return files;
         }
