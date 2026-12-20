@@ -148,6 +148,44 @@ class ClearingTest {
         assertThat(settlement.reports("286001", null)).anyMatch(r -> "840".equals(r.currency()));
     }
 
+    @Test
+    void holdsOutgoingClearingFileUntilPendingStandInAdviceIsAcknowledged() {
+        long cursor = clearing.outgoing("286001", 0).stream().mapToLong(Clearing.OutFile::seq).max().orElse(0L);
+        String readyRrn = authorised("2860010000000012", 1_000);
+        String standInRrn = authorised("2860010000000012", 1_999);
+        store.enqueueAdvice("286001", "400101", standInRrn, "0120", new byte[] {1});
+
+        clearing.receive(file("400101", sale(readyRrn, 1_000, "286001")));
+        clearing.receive(file("400101", sale(standInRrn, 1_999, "286001")));
+        clearing.receive(file("400101", sale(authorised("2860010000000012", 500), 500, "286001")));
+
+        // Only the file before the stand-in record is released while the 0120 advice is unacknowledged.
+        var beforeAck = clearing.outgoing("286001", cursor);
+        assertThat(beforeAck).hasSize(1);
+        cursor = beforeAck.getLast().seq();
+        assertThat(clearing.outgoing("286001", cursor)).isEmpty();
+
+        long adviceId = store.pendingAdvices("286001", 10).stream()
+                .filter(a -> standInRrn.equals(a.rrn()))
+                .findFirst().orElseThrow().id();
+        store.acknowledged(adviceId);
+
+        assertThat(clearing.outgoing("286001", cursor)).hasSize(2);
+    }
+
+    @Test
+    void anOldUnacknowledgedAdviceNoLongerHoldsClearingBack() {
+        long cursor = clearing.outgoing("286001", 0).stream().mapToLong(Clearing.OutFile::seq).max().orElse(0L);
+        String standInRrn = authorised("2860010000000012", 1_250);
+        store.enqueueAdvice("286001", "400101", standInRrn, "0120", new byte[] {1});
+        jdbc.sql("update advices set created_at = now() - interval '1 hour' where rrn = ?").params(standInRrn).update();
+
+        clearing.receive(file("400101", sale(standInRrn, 1_250, "286001")));
+
+        // an advice the issuer keeps refusing must not stop its clearing for good
+        assertThat(clearing.outgoing("286001", cursor)).hasSize(1);
+    }
+
     /** An approved authorisation, as the switch would have recorded it. */
     private String authorised(String pan, long cents) {
         String rrn = String.format("C%011d", N.incrementAndGet());
