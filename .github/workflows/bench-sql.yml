@@ -1,0 +1,22 @@
+name: SQL benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['perf/**']
+
+permissions:
+  contents: read
+
+jobs:
+  sql-scale:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        rows: [10000, 100000, 300000]
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash      # with pipefail: a failed benchmark fails the job
+        run: bash preprod/bench/sql-scale.sh ${{ matrix.rows }} | tee -a "$GITHUB_STEP_SUMMARY"
