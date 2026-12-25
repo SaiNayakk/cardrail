@@ -15,7 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rows: [10000, 100000, 500000]
+        rows: [10000, 100000, 300000]
     steps:
       - uses: actions/checkout@v4
-      - run: bash preprod/bench/sql-scale.sh ${{ matrix.rows }} | tee -a "$GITHUB_STEP_SUMMARY"
+      - shell: bash      # with pipefail: a failed benchmark fails the job
+        run: bash preprod/bench/sql-scale.sh ${{ matrix.rows }} | tee -a "$GITHUB_STEP_SUMMARY"

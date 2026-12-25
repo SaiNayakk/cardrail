@@ -4,12 +4,13 @@
 # and new, 5 rounds of 1 s each, on Postgres 18 in a container of its own.
 #
 #   preprod/bench/sql-scale.sh 100000      (rows of history)
-set -euo pipefail
+set -Eeuo pipefail
 N=${1:?usage: sql-scale.sh <rows of history>}
 cd "$(dirname "$0")/../.."
 C=cardrail-sql-bench-$$
 docker run -d --rm --name "$C" -e POSTGRES_PASSWORD=bench postgres:18-alpine >/dev/null
 trap 'docker rm -f "$C" >/dev/null' EXIT
+trap 'echo "failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 until docker exec "$C" pg_isready -q -h 127.0.0.1 -U postgres; do sleep 1; done
 sql() { docker exec -i "$C" psql -q -U postgres -v ON_ERROR_STOP=1 -v n="$N" "$@"; }
 
@@ -82,7 +83,7 @@ for side in old new; do
 done
 
 QUERIES="route-record settlement-report settlement-count payout-check meridian-payout-check write-cost-acquirer ledger-balances"
-one() { docker exec -e PGOPTIONS='-c synchronous_commit=off' "$C" pgbench -n -M prepared -T 1 -U postgres -f "/tmp/$1.sql" 2>/dev/null | awk '/latency average/ {print $4}'; }
+one() { docker exec -e PGOPTIONS='-c synchronous_commit=off' "$C" pgbench -n -M prepared -T 1 -U postgres -f "/tmp/$1.sql" | awk '/latency average/ {print $4}'; }
 declare -A T
 for round in 1 2 3 4 5; do
     for q in $QUERIES; do for side in old new; do T[$q,$side]+="$(one "${q}_$side") "; done; done
