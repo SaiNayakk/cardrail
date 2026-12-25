@@ -19,7 +19,7 @@ for side in old new; do
         {
             echo "create schema ${m}_$side; set search_path = ${m}_$side;"
             for f in $(ls $m/src/main/resources/db/$m/V*.sql | sort -V); do
-                [ "$side" = old ] && case "$f" in *V5__settlement_indexes*|*V6__payout_index*|*V7__reference_as_varchar*|*V3__payout_index*) continue ;; esac
+                [ "$side" = old ] && case "$f" in *V5__settlement_indexes*|*V6__payout_index*|*V3__payout_index*) continue ;; esac
                 cat "$f"
             done
         } | sql >/dev/null
@@ -64,21 +64,14 @@ for side in old new; do
     A=acquirer_$side.authorisations
     S="where merchant_id = m.id and settlement_id is not null and payout_id is null and kind ="
     echo "select m.id, coalesce((select sum(presented_cents) from $A $S 'PURCHASE'), 0), coalesce((select sum(presented_cents) from $A $S 'REFUND'), 0), coalesce((select sum(mdr_cents) from $A $S 'PURCHASE'), 0) from acquirer_$side.merchants m;" | put payout-check_$side
-    # as the driver sends it: a string parameter is a varchar
-    ref="lpad((:g)::text, 12, '0')::varchar"
-    printf '%s\n' "$R" "select id, status, amount_cents from $A where rrn = $ref;" | put payment-lookup_$side
+    # char(12): any other string type here would hide the index the driver's own strings do use
+    ref="lpad((:g)::text, 12, '0')::bpchar"
     printf '%s\n' "$R" "update $A set settlement_id = 's' where rrn = $ref;" | put payment-update_$side
-    printf '%s\n' "$R" "select coalesce(sum(amount_cents), 0) from $A where original_rrn = $ref and kind = 'REFUND' and status in ('PENDING', 'APPROVED', 'CAPTURED', 'UNKNOWN');" | put refunded-so-far_$side
     echo "select m.id, sum(a.submitted_cents) from closedloop_$side.merchants m join closedloop_$side.authorisations a on a.merchant_id = m.id where a.status = 'SUBMITTED' and a.payout_id is null group by m.id;" | put meridian-payout-check_$side
     echo "select account, sum(cents) from network_$side.postings where account like 'member:%' group by account;" | put ledger-balances_$side
 done
 
-for t in varchar text; do
-    echo "payment by reference, char column, $t parameter:"
-    sql -At -c "explain select 1 from acquirer_old.authorisations where rrn = '000000000005'::$t"
-done
-echo
-QUERIES="payment-lookup payment-update refunded-so-far settlement-report settlement-count payout-check meridian-payout-check ledger-balances"
+QUERIES="payment-update settlement-report settlement-count payout-check meridian-payout-check ledger-balances"
 one() { docker exec -e PGOPTIONS='-c synchronous_commit=off' "$C" pgbench -n -M prepared -T 1 -U postgres -d postgres -f "/tmp/$1.sql" | awk '/latency average/ {print $4}'; }
 declare -A T
 for round in 1 2 3 4 5; do
