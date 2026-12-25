@@ -141,8 +141,8 @@ public class Clearing {
                     .params(outId, member, today, out, records.size(), records.stream().mapToLong(Record::amountCents).sum())
                     .query(Long.class).single();
             for (Record r : records) {
-                jdbc.sql("update clearing_records set out_file_seq = ? where type = ? and acquirer_id = ? and rrn = ? and status = 'ROUTED' and in_file_seq = ?")
-                        .params(seq, r.type().name(), r.acquirerId(), r.rrn(), inSeq).update();
+                jdbc.sql("update clearing_records set out_file_seq = ? where in_file_seq = ? and rrn = ? and type = ? and status = 'ROUTED'")
+                        .params(seq, inSeq, r.rrn(), r.type().name()).update();
             }
         });
         log.info("Clearing file {} from {}: {} routed, {} rejected", header.fileId(), sender, routedIds.size(), rejected.size());

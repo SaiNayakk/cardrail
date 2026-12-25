@@ -118,6 +118,19 @@ class AcquirerBooksTest {
     @Autowired JdbcClient jdbc;
     @Autowired TransactionTemplate tx;
 
+    /** The driver sends a string as varchar: compared with a char column, Postgres reads the whole table instead. */
+    @Test
+    void aPaymentIsFoundByItsReferenceThroughAnIndex() {
+        for (String where : List.of("rrn = ?", "original_rrn = ? and kind = 'REFUND'")) {
+            String plan = tx.execute(s -> {
+                jdbc.sql("set local enable_seqscan = off").update();
+                return String.join("\n", jdbc.sql("explain select 1 from authorisations where " + where)
+                        .param("000000000001").query(String.class).list());
+            });
+            assertThat(plan).contains("Index Cond");
+        }
+    }
+
     @Test
     void presentsWhatWasCapturedAndPaysTheMerchantWhatSettledLessItsFee() {
         String mid = merchant();
