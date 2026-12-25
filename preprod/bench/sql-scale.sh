@@ -83,7 +83,7 @@ for side in old new; do
 done
 
 QUERIES="route-record settlement-report settlement-count payout-check meridian-payout-check write-cost-acquirer ledger-balances"
-one() { docker exec -e PGOPTIONS='-c synchronous_commit=off' "$C" pgbench -n -M prepared -T 1 -U postgres -f "/tmp/$1.sql" | awk '/latency average/ {print $4}'; }
+one() { docker exec -e PGOPTIONS='-c synchronous_commit=off' "$C" pgbench -n -M prepared -T 1 -U postgres -d postgres -f "/tmp/$1.sql" | awk '/latency average/ {print $4}'; }
 declare -A T
 for round in 1 2 3 4 5; do
     for q in $QUERIES; do for side in old new; do T[$q,$side]+="$(one "${q}_$side") "; done; done
