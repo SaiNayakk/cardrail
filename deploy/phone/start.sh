@@ -41,25 +41,17 @@ sprout_up() {
     curl -fs -m 3 -o /dev/null http://127.0.0.1:8100/api/marketdata/v1/market
 }
 APP_DIR="$HERE/app"
-prepare_appcds() {
-    [ -f "$APP_DIR/cardrail-host.jar" ] && [ -f "$APP_DIR/cardrail.jsa" ] && [ ! "$HERE/cardrail-host.jar" -nt "$APP_DIR/cardrail.jsa" ] && return 0
-    rm -rf "$APP_DIR.tmp"
-    if nice -n 10 java -Djarmode=tools -jar "$HERE/cardrail-host.jar" extract --destination "$APP_DIR.tmp" >> "$LOGS/admin.log" 2>&1 \
-        && nice -n 10 java -XX:+UseSerialGC -Xms16m -Xmx96m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 \
-            -XX:ActiveProcessorCount=2 -XX:ArchiveClassesAtExit="$APP_DIR.tmp/cardrail.jsa" \
-            -jar "$APP_DIR.tmp/cardrail-host.jar" cds >> "$LOGS/admin.log" 2>&1; then
-        rm -rf "$APP_DIR" && mv "$APP_DIR.tmp" "$APP_DIR"
-        log "prepared extracted jar and AppCDS archive"
-    else
-        rm -rf "$APP_DIR.tmp"
-        log "AppCDS preparation failed; falling back to fat jar"
-    fi
-}
 heap() { if [ "$(cat "$CARDRAIL_STATE_FILE" 2>/dev/null)" = HOLDING ]; then echo "$HOLDING_XMX"; else echo "$XMX"; fi; }
+appcds_matches() {
+    [ -f "$APP_DIR/cardrail-host.jar" ] && [ -f "$APP_DIR/cardrail.jsa" ] \
+        && [ -f "$APP_DIR/jar.sha256" ] && [ -f "$APP_DIR/jvm.id" ] \
+        && [ "$(sha256sum "$HERE/cardrail-host.jar" 2>/dev/null | awk '{print $1}')" = "$(cat "$APP_DIR/jar.sha256" 2>/dev/null)" ] \
+        && [ "$(java -version 2>&1 | tr '\n' ' ')" = "$(cat "$APP_DIR/jvm.id" 2>/dev/null)" ]
+}
 java_run() {
     jar="$HERE/cardrail-host.jar"
     cds_flag=""
-    if [ -f "$APP_DIR/cardrail-host.jar" ] && [ -f "$APP_DIR/cardrail.jsa" ] && [ ! "$HERE/cardrail-host.jar" -nt "$APP_DIR/cardrail.jsa" ]; then
+    if appcds_matches; then
         jar="$APP_DIR/cardrail-host.jar"
         cds_flag="-XX:SharedArchiveFile=$APP_DIR/cardrail.jsa"
     fi
@@ -113,7 +105,6 @@ start() {
 # Before this release serves: both cells migrate every schema (rows replicate, DDL doesn't), then publish and subscribe.
 wait_ready "$MIN_FREE_MB"
 mkdir -p "$HERE/edge/logs"
-prepare_appcds
 java_run migrate >> "$LOGS/admin.log" 2>&1 || { log "migrate failed; see admin.log"; exit 1; }
 ( until java_run replicate >> "$LOGS/admin.log" 2>&1; do sleep 60; done; log "replicating both ways" ) &
 

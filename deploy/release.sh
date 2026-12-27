@@ -96,6 +96,21 @@ p.write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
 
 say "restart the phone's cell"
 ssh "$PHONE" 'cd ~/cardrail && mv cardrail-host.jar.new cardrail-host.jar && rm -rf web && mv web.new web'
+# Build the extracted jar + AppCDS archive once per release on the phone (matches its exact JVM and jar); falls
+# back cleanly to the fat jar in start.sh if extraction or archive creation times out or fails.
+# shellcheck disable=SC2016
+ssh "$PHONE" 'cd ~/cardrail && rm -rf app.new &&
+    if timeout 120 nice -n 10 java -Djarmode=tools -jar cardrail-host.jar extract --destination app.new >> logs/admin.log 2>&1 \
+        && timeout 120 nice -n 10 java -XX:+UseSerialGC -Xms16m -Xmx96m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 \
+            -XX:ActiveProcessorCount=2 -XX:ArchiveClassesAtExit=app.new/cardrail.jsa \
+            -jar app.new/cardrail-host.jar cds >> logs/admin.log 2>&1; then
+        sha256sum cardrail-host.jar | awk "{print \$1}" > app.new/jar.sha256
+        java -version 2>&1 | tr "\n" " " > app.new/jvm.id
+        rm -rf app && mv app.new app
+    else
+        rm -rf app.new
+        echo "phone AppCDS archive skipped; start.sh will run the fat jar" >&2
+    fi'
 ssh "$PHONE" 'sh ~/cardrail/backseat.sh restart'
 
 say "replication both ways"

@@ -70,7 +70,11 @@ public final class Host {
         }
         try {
             if (!"true".equals(System.getenv("CARDRAIL_WATCH"))) {
-                start(group, rest.toArray(String[]::new));
+                List<ConfigurableApplicationContext> started = start(group, rest.toArray(String[]::new));
+                if (Boolean.getBoolean("cardrail.exit-after-start")) {
+                    started.forEach(ConfigurableApplicationContext::close);
+                    System.exit(0);
+                }
                 return;
             }
             // A live cell: what it runs depends on whether it holds the other's half, or the other holds its own
@@ -136,11 +140,18 @@ public final class Host {
     }
 
     public static List<ConfigurableApplicationContext> start(String group, String... args) {
+        long hostStart = System.nanoTime();
         List<ConfigurableApplicationContext> started = new ArrayList<>();
         for (Supplier<SpringApplicationBuilder> service : GROUPS.get(group)) {
-            started.add(service.get().properties("cardrail.host=" + group).run(args));
+            long t0 = System.nanoTime();
+            ConfigurableApplicationContext ctx = service.get().properties("cardrail.host=" + group).run(args);
+            long ms = (System.nanoTime() - t0) / 1_000_000L;
+            String name = ctx.getEnvironment().getProperty("spring.application.name", "service");
+            log.info("Started {} context in {} ms", name, ms);
+            started.add(ctx);
         }
-        log.info("The {} host is up: {} services in one JVM", group, started.size());
+        long totalMs = (System.nanoTime() - hostStart) / 1_000_000L;
+        log.info("The {} host is up: {} services in one JVM ({} ms)", group, started.size(), totalMs);
         return started;
     }
 
@@ -164,14 +175,23 @@ public final class Host {
             } catch (ClassNotFoundException ignored) {
             }
         }
-        List<String> warmupArgs = new ArrayList<>();
-        warmupArgs.add("--spring.context.exit=onRefresh");
-        warmupArgs.add("--server.address=127.0.0.1");
-        warmupArgs.add("--server.port=0");
-        warmupArgs.add("--cardrail.internal-key=cds-training-key-16bytes");
-        warmupArgs.addAll(Arrays.asList(args));
-        DemoShopApplication.builder()
-                .properties("cardrail.host=cds")
-                .run(warmupArgs.toArray(String[]::new));
+        String previous = System.getProperty("spring.context.exit");
+        System.setProperty("spring.context.exit", "onRefresh");
+        try {
+            List<String> warmupArgs = new ArrayList<>();
+            warmupArgs.add("--server.address=127.0.0.1");
+            warmupArgs.add("--server.port=0");
+            warmupArgs.add("--cardrail.internal-key=cds-training-key-16bytes");
+            warmupArgs.addAll(Arrays.asList(args));
+            DemoShopApplication.builder()
+                    .properties("cardrail.host=cds")
+                    .run(warmupArgs.toArray(String[]::new));
+        } finally {
+            if (previous == null) {
+                System.clearProperty("spring.context.exit");
+            } else {
+                System.setProperty("spring.context.exit", previous);
+            }
+        }
     }
 }
