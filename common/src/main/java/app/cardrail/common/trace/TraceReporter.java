@@ -16,12 +16,16 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Tells the trace service what a party sent or received, for the live trace. It never slows a payment down:
- * reports are sent in the background, at most 64 at a time, and dropped (counted) when the trace service is
- * slow or down. Card data is masked before it leaves the party.
+ * reports are sent in the background, at most 64 at a time. A burst, such as a clearing file, waits in a backlog of
+ * 1,000; past that, or when the trace service is down, reports are dropped (counted). Card data is masked before it
+ * leaves the party.
  */
 public final class TraceReporter {
 
@@ -33,7 +37,8 @@ public final class TraceReporter {
     private final ObjectMapper json;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1)).build();
     private final Semaphore inFlight = new Semaphore(64);
-    private volatile long dropped;
+    private final BlockingQueue<String> backlog = new ArrayBlockingQueue<>(1_000);
+    private final AtomicLong dropped = new AtomicLong();
 
     /** {@code traceUrl} empty means reporting is off. */
     public TraceReporter(String party, String traceUrl, String internalKey, ObjectMapper json) {
@@ -56,15 +61,15 @@ public final class TraceReporter {
     }
 
     public long dropped() {
-        return dropped;
+        return dropped.get();
     }
 
     private void report(String traceKey, String from, String to, String kind, String mti, String summary, Map<String, ?> details) {
         if (endpoint == null || traceKey == null) {
             return;
         }
-        if (!inFlight.tryAcquire()) {
-            dropped++;
+        if (backlog.remainingCapacity() == 0) {
+            drop();
             return;
         }
         Map<String, Object> event = new LinkedHashMap<>();
@@ -83,9 +88,28 @@ public final class TraceReporter {
         try {
             body = json.writeValueAsString(event);
         } catch (JsonProcessingException e) {
-            inFlight.release();
             return;
         }
+        if (backlog.offer(body)) {
+            sendWaiting();
+        } else {
+            drop();
+        }
+    }
+
+    /** Sends from the backlog while fewer than 64 reports are in flight; each finished report calls this again. */
+    private void sendWaiting() {
+        while (!backlog.isEmpty() && inFlight.tryAcquire()) {
+            String body = backlog.poll();
+            if (body == null) {
+                inFlight.release();
+            } else {
+                send(body);
+            }
+        }
+    }
+
+    private void send(String body) {
         HttpRequest request = HttpRequest.newBuilder(endpoint)
                 .timeout(Duration.ofSeconds(2))
                 .header("Content-Type", "application/json")
@@ -95,12 +119,17 @@ public final class TraceReporter {
         http.sendAsync(request, HttpResponse.BodyHandlers.discarding()).whenComplete((response, e) -> {
             inFlight.release();
             if (e != null || response.statusCode() >= 300) {
-                dropped++;
-                if (dropped % 100 == 1) {
-                    log.debug("Trace reports are being dropped ({} so far)", dropped);
-                }
+                drop();
             }
+            sendWaiting();
         });
+    }
+
+    private void drop() {
+        long soFar = dropped.incrementAndGet();
+        if (soFar % 100 == 1) {
+            log.debug("Trace reports are being dropped ({} so far)", soFar);
+        }
     }
 
     static String describe(IsoMessage m) {
