@@ -2,7 +2,7 @@
 # The jar is built by Maven before this (CI and run.sh do), so the image holds exactly what was tested.
 # A live cell keeps its state (ADR-015) in /state, a volume its edge reads too.
 FROM eclipse-temurin:21-jre-alpine
-RUN addgroup -S cardrail && adduser -S cardrail -G cardrail && mkdir /state && chown cardrail:cardrail /state
+RUN addgroup -S cardrail && adduser -S cardrail -G cardrail && mkdir -p /state /app && chown cardrail:cardrail /state /app
 WORKDIR /app
 COPY --chown=cardrail:cardrail host/target/cardrail-host.jar /tmp/cardrail-host.jar
 USER cardrail
