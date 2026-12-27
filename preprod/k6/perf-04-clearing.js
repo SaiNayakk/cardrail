@@ -167,8 +167,10 @@ export default function (data) {
   const presented = new Set();
   const cleared = new Set();
   const deadlineClearing = reconcileStart + 75_000;
-  while (posted.size < allRrns.length && Date.now() < deadlineClearing) {
-    const pending = allRrns.filter((r) => !posted.has(r));
+  // Trace events arrive in the background, so 'Posted' can show up before 'Cleared': wait for all three.
+  const waiting = () => allRrns.filter((r) => !(presented.has(r) && cleared.has(r) && posted.has(r)));
+  let pending = waiting();
+  while (pending.length > 0 && Date.now() < deadlineClearing) {
     for (let i = 0; i < pending.length; i += 20) {
       const slice = pending.slice(i, i + 20);
       const traces = http.batch(slice.map((rrn) => ['GET', `${BASE}/api/trace/traces/${rrn}`, null, { tags: { name: 'trace' } }]));
@@ -189,7 +191,8 @@ export default function (data) {
         if (postCount === 1) posted.add(slice[j]);
       }
     }
-    if (posted.size < allRrns.length) sleep(1);
+    pending = waiting();
+    if (pending.length > 0) sleep(1);
   }
   clearingMs.add(Date.now() - reconcileStart);
 
