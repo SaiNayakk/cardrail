@@ -41,10 +41,19 @@ sprout_up() {
     curl -fs -m 3 -o /dev/null http://127.0.0.1:8100/api/marketdata/v1/market
 }
 heap() { if [ "$(cat "$CARDRAIL_STATE_FILE" 2>/dev/null)" = HOLDING ]; then echo "$HOLDING_XMX"; else echo "$XMX"; fi; }
+# This jar unpacked (unpack.sh), if release.sh got that far, with its class archive if there is one. A JVM the archive
+# doesn't fit ignores it.
 java_run() {
+    jar="$HERE/cardrail-host.jar" archive=""
+    app="$HERE/app-$(sha256sum "$jar" | cut -c1-16)"
+    if [ -f "$app/ready" ]; then
+        jar="$app/cardrail-host.jar"
+        [ -f "$app/cardrail.jsa" ] && archive="-XX:SharedArchiveFile=$app/cardrail.jsa"
+    fi
+    # shellcheck disable=SC2086
     nice -n 10 java -XX:+UseSerialGC -Xms16m -Xmx"$(heap)" -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -Xss512k \
         -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=32m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 \
-        -XX:ActiveProcessorCount=2 -jar "$HERE/cardrail-host.jar" "$@"
+        -XX:ActiveProcessorCount=2 $archive -jar "$jar" "$@"
 }
 
 # wait until starting is safe: the phone settled, Sprout not taking over, its Postgres up, and memory to spare
