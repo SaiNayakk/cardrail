@@ -10,39 +10,41 @@ Live JVM flags (`-XX:+UseSerialGC -Xms16m -Xmx${XMX} -XX:MinHeapFreeRatio=10 -XX
 - `extracted`: `java -Djarmode=tools -jar cardrail-host.jar extract`
 - `cds-demo`: extracted jar + AppCDS archive (`44 MB`) trained by `java -jar cardrail-host.jar cds` (`DemoShopApplication` with `spring.context.exit=onRefresh`, no database)
 - `cds-group`: extracted jar + AppCDS archive (`54–59 MB`) trained by a real start of the group against Postgres
+- `phone`: the directory `deploy/phone/unpack.sh` makes on the device, started with its own archive
+
+The container image runs `cds-demo`; the phone runs `phone`. An archive only works from the absolute path it was trained at, so `unpack.sh` never moves a finished directory.
+
+Numbers from run 52144343188 (commit `5fe2b6c`). Runner speed varies between runs, so compare variants within a table, not across runs.
 
 ### `banks` (`XMX=96m`, 2 contexts)
 
 | Variant | Ready ms: median (min to max) | Saved vs fat | Factor | Peak RSS MB: median (min to max) | RSS delta |
 |---|---:|---:|---:|---:|---:|
-| `fat` | 5,447 (5,351–5,459) | 0 ms | 1.00x | 166.4 (165.3–166.5) | +0.0 MB |
-| `extracted` | 4,241 (4,152–4,371) | 1,206 ms | 1.28x | 165.5 (164.5–166.8) | -0.9 MB |
-| `cds-demo` | 3,444 (3,413–3,563) | 2,003 ms | 1.58x | 157.7 (157.5–159.2) | -8.7 MB |
-| `cds-group` | 3,221 (3,199–3,341) | 2,226 ms | 1.69x | 157.7 (157.7–157.9) | -8.7 MB |
-
-Per-context medians: `issuer` 4,182 → 3,338 → 2,517 → 2,275 ms; `closedloop` 886 → 685 → 749 → 777 ms.
+| `fat` | 4339 (4326 to 4388) | 0 ms | 1.00x | 165.5 (165.1 to 165.8) | +0.0 MB |
+| `extracted` | 3454 (3406 to 3524) | 885 ms | 1.26x | 165.4 (165.3 to 166.6) | -0.1 MB |
+| `cds-demo` | 2804 (2789 to 2828) | 1535 ms | 1.55x | 157.6 (157.4 to 158.3) | -7.9 MB |
+| `cds-group` | 2638 (2605 to 2700) | 1701 ms | 1.64x | 157.8 (157.7 to 157.9) | -7.7 MB |
+| `phone` | 2809 (2777 to 2882) | 1530 ms | 1.54x | 158.0 (157.6 to 158.7) | -7.5 MB |
 
 ### `rails` (`XMX=144m`, 6 contexts)
 
 | Variant | Ready ms: median (min to max) | Saved vs fat | Factor | Peak RSS MB: median (min to max) | RSS delta |
 |---|---:|---:|---:|---:|---:|
-| `fat` | 7,487 (7,412–7,627) | 0 ms | 1.00x | 199.2 (197.4–199.5) | +0.0 MB |
-| `extracted` | 5,917 (5,870–6,034) | 1,570 ms | 1.27x | 198.4 (198.3–198.4) | -0.8 MB |
-| `cds-demo` | 5,166 (5,112–5,210) | 2,321 ms | 1.45x | 189.5 (189.2–189.8) | -9.7 MB |
-| `cds-group` | 4,913 (4,900–4,988) | 2,574 ms | 1.52x | 189.2 (189.0–189.3) | -10.0 MB |
-
-Per-context medians: `trace` 3,414 → 2,697 → 1,997 → 1,808 ms; `network` 1,146 → 934 → 938 → 901 ms; `acquirer` 740 → 616 → 605 → 600 ms; `vault` 649 → 542 → 545 → 545 ms; `gateway` 686 → 567 → 569 → 560 ms; `demoshop` 452 → 357 → 352 → 350 ms.
+| `fat` | 5319 (5166 to 5414) | 0 ms | 1.00x | 197.4 (196.0 to 199.0) | +0.0 MB |
+| `extracted` | 4197 (3980 to 4414) | 1122 ms | 1.27x | 198.7 (195.9 to 198.8) | +1.3 MB |
+| `cds-demo` | 3769 (3660 to 3977) | 1550 ms | 1.41x | 189.2 (188.1 to 189.5) | -8.2 MB |
+| `cds-group` | 3630 (3480 to 3814) | 1689 ms | 1.47x | 189.4 (188.9 to 189.6) | -8.0 MB |
+| `phone` | 3863 (3599 to 3929) | 1456 ms | 1.38x | 188.0 (187.9 to 189.5) | -9.4 MB |
 
 ### `cell` (`XMX=176m`, 8 contexts)
 
 | Variant | Ready ms: median (min to max) | Saved vs fat | Factor | Peak RSS MB: median (min to max) | RSS delta |
 |---|---:|---:|---:|---:|---:|
-| `fat` | 7,644 (7,412–8,149) | 0 ms | 1.00x | 214.3 (212.4–219.3) | +0.0 MB |
-| `extracted` | 6,217 (6,173–6,260) | 1,427 ms | 1.23x | 214.4 (214.1–216.6) | +0.1 MB |
-| `cds-demo` | 5,533 (5,321–5,685) | 2,111 ms | 1.38x | 207.4 (204.9–207.9) | -6.9 MB |
-| `cds-group` | 5,319 (5,177–5,539) | 2,325 ms | 1.44x | 207.3 (206.1–207.8) | -7.0 MB |
-
-Per-context medians: `trace` 2,944 → 2,483 → 1,794 → 1,572 ms; `issuer` 1,060 → 887 → 806 → 773 ms; `network` 679 → 557 → 539 → 539 ms; `closedloop` 573 → 469 → 483 → 494 ms; `acquirer` 598 → 504 → 488 → 481 ms; `vault` 564 → 493 → 484 → 492 ms; `gateway` 576 → 501 → 510 → 509 ms; `demoshop` 384 → 195 → 190 → 303 ms.
+| `fat` | 10964 (10805 to 11154) | 0 ms | 1.00x | 215.0 (212.3 to 215.2) | +0.0 MB |
+| `extracted` | 8600 (8394 to 8765) | 2364 ms | 1.27x | 214.0 (213.8 to 214.7) | -1.0 MB |
+| `cds-demo` | 7744 (7595 to 7935) | 3220 ms | 1.42x | 206.0 (205.7 to 208.0) | -9.0 MB |
+| `cds-group` | 7345 (7271 to 7636) | 3619 ms | 1.49x | 207.6 (206.7 to 207.9) | -7.4 MB |
+| `phone` | 7785 (7639 to 7853) | 3179 ms | 1.41x | 206.7 (206.1 to 208.3) | -8.3 MB |
 
 ### Container memory in CI (`main` vs `perf/startup`)
 
