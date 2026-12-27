@@ -6,6 +6,7 @@
 #   - extracted: jarmode=tools extracted jar
 #   - cds-demo:  extracted jar + AppCDS trained with the DB-free cds warmup
 #   - cds-group: extracted jar + AppCDS trained by a real start of the group
+#   - phone:     what deploy/phone/unpack.sh makes, moved into place as a release does
 #
 #   preprod/bench/startup.sh banks
 set -Eeuo pipefail
@@ -114,7 +115,12 @@ timeout 120 taskset -c 0,1 java -XX:+UseSerialGC -Xms16m -Xmx"$XMX" \
 
 [ -s "$DEMO_JSA" ] && [ -s "$GROUP_JSA" ]
 
-VARIANTS="fat extracted cds-demo cds-group"
+# What a release does on the phone: its own script, then the move into place
+cp "$FAT_JAR" "$WORK/cardrail-host.jar.new"
+(cd "$WORK" && sh "$OLDPWD/deploy/phone/unpack.sh" cardrail-host.jar.new app.new >/dev/null && mv app.new app)
+[ -s "$WORK/app/cardrail.jsa" ] && [ "$(cat "$WORK/app/jar.sha256")" = "$(sha256sum "$FAT_JAR" | cut -d' ' -f1)" ]
+
+VARIANTS="fat extracted cds-demo cds-group phone"
 declare -A WALL_MS HOST_MS PEAK_MB CTX_MS
 
 run_one() {
@@ -126,6 +132,7 @@ run_one() {
         extracted) ;;
         cds-demo)  cds_args=("-XX:SharedArchiveFile=$DEMO_JSA") ;;
         cds-group) cds_args=("-XX:SharedArchiveFile=$GROUP_JSA") ;;
+        phone)     jar="$WORK/app/cardrail-host.jar"; cds_args=("-XX:SharedArchiveFile=$WORK/app/cardrail.jsa") ;;
     esac
 
     local log="$WORK/${variant}_${round}.log"

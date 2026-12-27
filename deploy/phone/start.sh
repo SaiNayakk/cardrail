@@ -42,23 +42,19 @@ sprout_up() {
 }
 APP_DIR="$HERE/app"
 heap() { if [ "$(cat "$CARDRAIL_STATE_FILE" 2>/dev/null)" = HOLDING ]; then echo "$HOLDING_XMX"; else echo "$XMX"; fi; }
-appcds_matches() {
-    [ -f "$APP_DIR/cardrail-host.jar" ] && [ -f "$APP_DIR/cardrail.jsa" ] \
-        && [ -f "$APP_DIR/jar.sha256" ] && [ -f "$APP_DIR/jvm.id" ] \
-        && [ "$(sha256sum "$HERE/cardrail-host.jar" 2>/dev/null | awk '{print $1}')" = "$(cat "$APP_DIR/jar.sha256" 2>/dev/null)" ] \
-        && [ "$(java -version 2>&1 | tr '\n' ' ')" = "$(cat "$APP_DIR/jvm.id" 2>/dev/null)" ]
-}
+# The jar release.sh unpacked, if it is this release's, with its class archive if there is one. A JVM the archive
+# doesn't fit ignores it.
 java_run() {
-    jar="$HERE/cardrail-host.jar"
-    cds_flag=""
-    if appcds_matches; then
+    jar="$HERE/cardrail-host.jar" archive=""
+    if [ -f "$APP_DIR/cardrail-host.jar" ] \
+        && [ "$(sha256sum "$jar" | cut -d' ' -f1)" = "$(cat "$APP_DIR/jar.sha256" 2>/dev/null)" ]; then
         jar="$APP_DIR/cardrail-host.jar"
-        cds_flag="-XX:SharedArchiveFile=$APP_DIR/cardrail.jsa"
+        [ -f "$APP_DIR/cardrail.jsa" ] && archive="-XX:SharedArchiveFile=$APP_DIR/cardrail.jsa"
     fi
     # shellcheck disable=SC2086
     nice -n 10 java -XX:+UseSerialGC -Xms16m -Xmx"$(heap)" -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -Xss512k \
         -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=32m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 \
-        -XX:ActiveProcessorCount=2 $cds_flag -jar "$jar" "$@"
+        -XX:ActiveProcessorCount=2 $archive -jar "$jar" "$@"
 }
 
 # wait until starting is safe: the phone settled, Sprout not taking over, its Postgres up, and memory to spare

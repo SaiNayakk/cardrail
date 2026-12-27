@@ -57,7 +57,7 @@ MSYS2_ARG_CONV_EXCL="/usr/share/nginx/html" docker run --rm "cardrail-web:$TAG" 
 say "copy to the phone"
 ssh "$PHONE" 'mkdir -p ~/cardrail/web ~/cardrail/logs ~/cardrail/tunnel && chmod 700 ~/cardrail'
 scp -q "$WORK/host/target/cardrail-host.jar" "$PHONE:cardrail/cardrail-host.jar.new"
-for f in deploy/phone/start.sh deploy/phone/backseat.sh deploy/phone/cell.env deploy/phone/nginx.conf deploy/edge.sh; do
+for f in deploy/phone/start.sh deploy/phone/unpack.sh deploy/phone/backseat.sh deploy/phone/cell.env deploy/phone/nginx.conf deploy/edge.sh; do
     git show "refs/tags/$TAG:$f" | ssh "$PHONE" "cat > cardrail/$(basename "$f")"
 done
 git show "refs/tags/$TAG:web/nginx/default.conf.template" | ssh "$PHONE" 'cat > cardrail/edge.conf.template'
@@ -95,22 +95,10 @@ p.write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
 ' "$TAG"
 
 say "restart the phone's cell"
-ssh "$PHONE" 'cd ~/cardrail && mv cardrail-host.jar.new cardrail-host.jar && rm -rf web && mv web.new web'
-# Build the extracted jar + AppCDS archive once per release on the phone (matches its exact JVM and jar); falls
-# back cleanly to the fat jar in start.sh if extraction or archive creation times out or fails.
-# shellcheck disable=SC2016
-ssh "$PHONE" 'cd ~/cardrail && rm -rf app.new &&
-    if timeout 120 nice -n 10 java -Djarmode=tools -jar cardrail-host.jar extract --destination app.new >> logs/admin.log 2>&1 \
-        && timeout 120 nice -n 10 java -XX:+UseSerialGC -Xms16m -Xmx96m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 \
-            -XX:ActiveProcessorCount=2 -XX:ArchiveClassesAtExit=app.new/cardrail.jsa \
-            -jar app.new/cardrail-host.jar cds >> logs/admin.log 2>&1; then
-        sha256sum cardrail-host.jar | awk "{print \$1}" > app.new/jar.sha256
-        java -version 2>&1 | tr "\n" " " > app.new/jvm.id
-        rm -rf app && mv app.new app
-    else
-        rm -rf app.new
-        echo "phone AppCDS archive skipped; start.sh will run the fat jar" >&2
-    fi'
+ssh "$PHONE" 'cd ~/cardrail && sh unpack.sh cardrail-host.jar.new app.new >> logs/admin.log 2>&1' \
+    || echo "unpacking failed on the phone (logs/admin.log there); its cell starts from the jar itself"
+ssh "$PHONE" 'cd ~/cardrail && mv cardrail-host.jar.new cardrail-host.jar && rm -rf web app && mv web.new web &&
+    if [ -d app.new ]; then mv app.new app; fi'
 ssh "$PHONE" 'sh ~/cardrail/backseat.sh restart'
 
 say "replication both ways"
