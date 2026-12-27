@@ -40,16 +40,15 @@ sprout_up() {
     for p in 8101 8103 8107 8106; do curl -fs -m 3 -o /dev/null "http://127.0.0.1:$p/actuator/health" || return 1; done
     curl -fs -m 3 -o /dev/null http://127.0.0.1:8100/api/marketdata/v1/market
 }
-APP_DIR="$HERE/app"
 heap() { if [ "$(cat "$CARDRAIL_STATE_FILE" 2>/dev/null)" = HOLDING ]; then echo "$HOLDING_XMX"; else echo "$XMX"; fi; }
-# The jar release.sh unpacked, if it is this release's, with its class archive if there is one. A JVM the archive
+# This jar unpacked (unpack.sh), if release.sh got that far, with its class archive if there is one. A JVM the archive
 # doesn't fit ignores it.
 java_run() {
     jar="$HERE/cardrail-host.jar" archive=""
-    if [ -f "$APP_DIR/cardrail-host.jar" ] \
-        && [ "$(sha256sum "$jar" | cut -d' ' -f1)" = "$(cat "$APP_DIR/jar.sha256" 2>/dev/null)" ]; then
-        jar="$APP_DIR/cardrail-host.jar"
-        [ -f "$APP_DIR/cardrail.jsa" ] && archive="-XX:SharedArchiveFile=$APP_DIR/cardrail.jsa"
+    app="$HERE/app-$(sha256sum "$jar" | cut -c1-16)"
+    if [ -f "$app/ready" ]; then
+        jar="$app/cardrail-host.jar"
+        [ -f "$app/cardrail.jsa" ] && archive="-XX:SharedArchiveFile=$app/cardrail.jsa"
     fi
     # shellcheck disable=SC2086
     nice -n 10 java -XX:+UseSerialGC -Xms16m -Xmx"$(heap)" -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -Xss512k \

@@ -95,11 +95,13 @@ p.write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
 ' "$TAG"
 
 say "restart the phone's cell"
-ssh "$PHONE" 'cd ~/cardrail && sh unpack.sh cardrail-host.jar.new app.new >> logs/admin.log 2>&1' \
+ssh "$PHONE" 'cd ~/cardrail && sh unpack.sh cardrail-host.jar.new >> logs/admin.log 2>&1' \
     || echo "unpacking failed on the phone (logs/admin.log there); its cell starts from the jar itself"
-ssh "$PHONE" 'cd ~/cardrail && mv cardrail-host.jar.new cardrail-host.jar && rm -rf web app && mv web.new web &&
-    if [ -d app.new ]; then mv app.new app; fi'
+ssh "$PHONE" 'cd ~/cardrail && mv cardrail-host.jar.new cardrail-host.jar && rm -rf web && mv web.new web'
 ssh "$PHONE" 'sh ~/cardrail/backseat.sh restart'
+# the unpacked jars of earlier releases
+# shellcheck disable=SC2016
+ssh "$PHONE" 'cd ~/cardrail && keep="app-$(sha256sum cardrail-host.jar | cut -c1-16)" && for d in app-*; do [ "$d" = "$keep" ] || rm -rf "$d"; done'
 
 say "replication both ways"
 rep_wait=${CARDRAIL_REPLICATE_WAIT_SECONDS:-1200}

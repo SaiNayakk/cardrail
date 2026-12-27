@@ -6,7 +6,7 @@
 #   - extracted: jarmode=tools extracted jar
 #   - cds-demo:  extracted jar + AppCDS trained with the DB-free cds warmup
 #   - cds-group: extracted jar + AppCDS trained by a real start of the group
-#   - phone:     what deploy/phone/unpack.sh makes, moved into place as a release does
+#   - phone:     what deploy/phone/unpack.sh makes
 #
 #   preprod/bench/startup.sh banks
 set -Eeuo pipefail
@@ -115,10 +115,14 @@ timeout 120 taskset -c 0,1 java -XX:+UseSerialGC -Xms16m -Xmx"$XMX" \
 
 [ -s "$DEMO_JSA" ] && [ -s "$GROUP_JSA" ]
 
-# What a release does on the phone: its own script, then the move into place
+# What a release does on the phone, with its own script, and proof that the JVM really uses the archive
+cp deploy/phone/unpack.sh "$WORK/"
 cp "$FAT_JAR" "$WORK/cardrail-host.jar.new"
-(cd "$WORK" && sh "$OLDPWD/deploy/phone/unpack.sh" cardrail-host.jar.new app.new >/dev/null && mv app.new app)
-[ -s "$WORK/app/cardrail.jsa" ] && [ "$(cat "$WORK/app/jar.sha256")" = "$(sha256sum "$FAT_JAR" | cut -d' ' -f1)" ]
+APP="$WORK/$(cd "$WORK" && sh unpack.sh cardrail-host.jar.new 2>/dev/null)"
+timeout 120 java -XX:+UseSerialGC -XX:SharedArchiveFile="$APP/cardrail.jsa" -Xlog:class+load=info:file="$WORK/load.log" \
+    -jar "$APP/cardrail-host.jar" cds >/dev/null
+archived=$(grep -c 'shared objects file (top)' "$WORK/load.log" || true)
+[ "$archived" -gt 1000 ] || { echo "the phone's class archive isn't used: $archived classes came from it" >&2; exit 1; }
 
 VARIANTS="fat extracted cds-demo cds-group phone"
 declare -A WALL_MS HOST_MS PEAK_MB CTX_MS
@@ -132,7 +136,7 @@ run_one() {
         extracted) ;;
         cds-demo)  cds_args=("-XX:SharedArchiveFile=$DEMO_JSA") ;;
         cds-group) cds_args=("-XX:SharedArchiveFile=$GROUP_JSA") ;;
-        phone)     jar="$WORK/app/cardrail-host.jar"; cds_args=("-XX:SharedArchiveFile=$WORK/app/cardrail.jsa") ;;
+        phone)     jar="$APP/cardrail-host.jar"; cds_args=("-XX:SharedArchiveFile=$APP/cardrail.jsa") ;;
     esac
 
     local log="$WORK/${variant}_${round}.log"

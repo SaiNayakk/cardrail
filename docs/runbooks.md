@@ -52,7 +52,7 @@ deploy/measure.sh
 
 `release.sh` checks the witness, the phone's memory and that the tag is on `main`, builds from the tag alone,
 copies the phone's files, migrates every schema in both cells, restarts the laptop's cell, unpacks the jar on the
-phone with an archive of its classes (`~/cardrail/app`, for a faster start; without it the jar itself runs), restarts
+phone with an archive of its classes (`~/cardrail/app-<hash>`, for a faster start; without it the jar itself runs), restarts
 the phone's cell, and makes sure each copies the other. Send the numbers `measure.sh` prints to the Sprout
 session after a deploy.
 
