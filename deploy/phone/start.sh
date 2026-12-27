@@ -40,11 +40,33 @@ sprout_up() {
     for p in 8101 8103 8107 8106; do curl -fs -m 3 -o /dev/null "http://127.0.0.1:$p/actuator/health" || return 1; done
     curl -fs -m 3 -o /dev/null http://127.0.0.1:8100/api/marketdata/v1/market
 }
+APP_DIR="$HERE/app"
+prepare_appcds() {
+    [ -f "$APP_DIR/cardrail-host.jar" ] && [ -f "$APP_DIR/cardrail.jsa" ] && [ ! "$HERE/cardrail-host.jar" -nt "$APP_DIR/cardrail.jsa" ] && return 0
+    rm -rf "$APP_DIR.tmp"
+    if nice -n 10 java -Djarmode=tools -jar "$HERE/cardrail-host.jar" extract --destination "$APP_DIR.tmp" >> "$LOGS/admin.log" 2>&1 \
+        && nice -n 10 java -XX:+UseSerialGC -Xms16m -Xmx96m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 \
+            -XX:ActiveProcessorCount=2 -XX:ArchiveClassesAtExit="$APP_DIR.tmp/cardrail.jsa" \
+            -jar "$APP_DIR.tmp/cardrail-host.jar" cds >> "$LOGS/admin.log" 2>&1; then
+        rm -rf "$APP_DIR" && mv "$APP_DIR.tmp" "$APP_DIR"
+        log "prepared extracted jar and AppCDS archive"
+    else
+        rm -rf "$APP_DIR.tmp"
+        log "AppCDS preparation failed; falling back to fat jar"
+    fi
+}
 heap() { if [ "$(cat "$CARDRAIL_STATE_FILE" 2>/dev/null)" = HOLDING ]; then echo "$HOLDING_XMX"; else echo "$XMX"; fi; }
 java_run() {
+    jar="$HERE/cardrail-host.jar"
+    cds_flag=""
+    if [ -f "$APP_DIR/cardrail-host.jar" ] && [ -f "$APP_DIR/cardrail.jsa" ] && [ ! "$HERE/cardrail-host.jar" -nt "$APP_DIR/cardrail.jsa" ]; then
+        jar="$APP_DIR/cardrail-host.jar"
+        cds_flag="-XX:SharedArchiveFile=$APP_DIR/cardrail.jsa"
+    fi
+    # shellcheck disable=SC2086
     nice -n 10 java -XX:+UseSerialGC -Xms16m -Xmx"$(heap)" -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -Xss512k \
         -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=32m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 \
-        -XX:ActiveProcessorCount=2 -jar "$HERE/cardrail-host.jar" "$@"
+        -XX:ActiveProcessorCount=2 $cds_flag -jar "$jar" "$@"
 }
 
 # wait until starting is safe: the phone settled, Sprout not taking over, its Postgres up, and memory to spare
@@ -91,6 +113,7 @@ start() {
 # Before this release serves: both cells migrate every schema (rows replicate, DDL doesn't), then publish and subscribe.
 wait_ready "$MIN_FREE_MB"
 mkdir -p "$HERE/edge/logs"
+prepare_appcds
 java_run migrate >> "$LOGS/admin.log" 2>&1 || { log "migrate failed; see admin.log"; exit 1; }
 ( until java_run replicate >> "$LOGS/admin.log" 2>&1; do sleep 60; done; log "replicating both ways" ) &
 

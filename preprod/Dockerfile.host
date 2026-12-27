@@ -4,8 +4,14 @@
 FROM eclipse-temurin:21-jre-alpine
 RUN addgroup -S cardrail && adduser -S cardrail -G cardrail && mkdir /state && chown cardrail:cardrail /state
 WORKDIR /app
-COPY host/target/cardrail-host.jar /app/cardrail-host.jar
+COPY --chown=cardrail:cardrail host/target/cardrail-host.jar /tmp/cardrail-host.jar
 USER cardrail
+# Extract the Spring Boot fat jar and generate an AppCDS archive during image build so startup skips nested-jar
+# decompression and loads shared Spring/Tomcat/Jackson classes from an mmap'd archive.
+RUN java -Djarmode=tools -jar /tmp/cardrail-host.jar extract --destination /app \
+    && rm /tmp/cardrail-host.jar \
+    && java -XX:+UseSerialGC -Xms16m -Xmx96m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 \
+        -XX:ArchiveClassesAtExit=/app/cardrail.jsa -jar /app/cardrail-host.jar cds
 # The phone's JVM settings (Sprout's capacity work): serial GC, small heaps, C1 only. XMX is per host.
 ENV XMX=128m
-ENTRYPOINT ["sh", "-c", "exec java -XX:+UseSerialGC -Xms16m -Xmx${XMX} -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -Xss512k -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=32m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -jar /app/cardrail-host.jar \"$@\"", "host"]
+ENTRYPOINT ["sh", "-c", "exec java -XX:+UseSerialGC -Xms16m -Xmx${XMX} -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -Xss512k -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=32m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -XX:SharedArchiveFile=/app/cardrail.jsa -jar /app/cardrail-host.jar \"$@\"", "host"]

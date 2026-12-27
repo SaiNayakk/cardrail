@@ -59,11 +59,15 @@ public final class Host {
         if (List.of("migrate", "replicate", "promote", "rejoin", "release", "resume").contains(group)) {
             System.exit(admin(group));
         }
+        List<String> rest = new ArrayList<>(Arrays.asList(args.length > 0 ? Arrays.copyOfRange(args, 1, args.length) : args));
+        if ("cds".equals(group)) {
+            cdsWarmup(rest.toArray(String[]::new));
+            return;
+        }
         if (!GROUPS.containsKey(group)) {
-            System.err.println("Usage: java -jar cardrail-host.jar <acquiring|network|issuing|banks|rails|cell|migrate|replicate|promote|rejoin|release|resume>");
+            System.err.println("Usage: java -jar cardrail-host.jar <acquiring|network|issuing|banks|rails|cell|migrate|replicate|promote|rejoin|release|resume|cds>");
             System.exit(2);
         }
-        List<String> rest = new ArrayList<>(Arrays.asList(args.length > 0 ? Arrays.copyOfRange(args, 1, args.length) : args));
         try {
             if (!"true".equals(System.getenv("CARDRAIL_WATCH"))) {
                 start(group, rest.toArray(String[]::new));
@@ -138,5 +142,36 @@ public final class Host {
         }
         log.info("The {} host is up: {} services in one JVM", group, started.size());
         return started;
+    }
+
+    /** Boots the DB-free service up to context refresh so {@code -XX:ArchiveClassesAtExit} captures shared classes. */
+    static void cdsWarmup(String... args) {
+        ClassLoader cl = Host.class.getClassLoader();
+        for (String name : List.of(
+                "com.zaxxer.hikari.HikariDataSource",
+                "org.flywaydb.core.Flyway",
+                "org.postgresql.Driver",
+                "org.springframework.jdbc.core.simple.JdbcClient",
+                "app.cardrail.issuer.IssuerApplication",
+                "app.cardrail.network.NetworkApplication",
+                "app.cardrail.acquirer.AcquirerApplication",
+                "app.cardrail.gateway.GatewayApplication",
+                "app.cardrail.vault.VaultApplication",
+                "app.cardrail.trace.TraceApplication",
+                "app.cardrail.closedloop.MeridianApplication")) {
+            try {
+                Class.forName(name, false, cl);
+            } catch (ClassNotFoundException ignored) {
+            }
+        }
+        List<String> warmupArgs = new ArrayList<>();
+        warmupArgs.add("--spring.context.exit=onRefresh");
+        warmupArgs.add("--server.address=127.0.0.1");
+        warmupArgs.add("--server.port=0");
+        warmupArgs.add("--cardrail.internal-key=cds-training-key-16bytes");
+        warmupArgs.addAll(Arrays.asList(args));
+        DemoShopApplication.builder()
+                .properties("cardrail.host=cds")
+                .run(warmupArgs.toArray(String[]::new));
     }
 }
