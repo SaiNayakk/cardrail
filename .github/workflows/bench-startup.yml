@@ -1,0 +1,30 @@
+name: Startup benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['perf/**']
+
+permissions:
+  contents: read
+
+jobs:
+  startup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [banks, rails, cell]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Build host jar
+        run: ./mvnw -B -q -pl host -am -DskipTests package
+      - name: Benchmark ${{ matrix.group }} startup
+        shell: bash
+        run: bash preprod/bench/startup.sh ${{ matrix.group }} | tee -a "$GITHUB_STEP_SUMMARY"
